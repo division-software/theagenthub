@@ -1,7 +1,7 @@
 #!/bin/sh
 # Publishes the npm packages from scripts/build-plugins.mjs: @theagenthub/cli (the CLI),
 # @theagenthub/opencode and @theagenthub/pi. Run by hand, it needs `npm login` as a member of
-# the theagenthub npm organization; release.yml and npm.yml publish with the NPM_TOKEN secret.
+# the theagenthub npm organization; release.yml publishes with npm's trusted publishing.
 # A version that's already on npm is skipped, so a release can be run again.
 #
 #   scripts/publish-npm.sh [--dry-run]

@@ -26,7 +26,7 @@ describe("workflows", () => {
   });
 
   it("every job that uses a secret is in the release environment", () => {
-    for (const f of ["release.yml", "npm.yml"]) {
+    for (const f of ["release.yml"]) {
       for (const [name, job] of Object.entries(jobs(f))) {
         if (stringify(job).includes("secrets.")) expect({ file: f, job: name, environment: job.environment }).toEqual({ file: f, job: name, environment: "release" });
       }
@@ -37,8 +37,12 @@ describe("workflows", () => {
     for (const f of readdirSync(dir)) expect(text(f)).not.toMatch(/(upload|download)-artifact/);
   });
 
-  it("npm.yml says to run it from the tag", () => {
-    expect(text("npm.yml")).toContain("--ref v");
+  it("publishes to npm with trusted publishing, not a token", () => {
+    const npm = jobs("release.yml")["npm"] as Job & { permissions?: Record<string, string> };
+    expect(npm.permissions).toEqual({ contents: "read", "id-token": "write" });
+    expect(npm.environment).toBe("release");
+    for (const f of readdirSync(dir)) expect(text(f)).not.toContain("NPM_TOKEN");
+    expect(readdirSync(dir)).not.toContain("npm.yml");
   });
 
   it("the GitHub release carries the license", () => {

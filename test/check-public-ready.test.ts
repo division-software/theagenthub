@@ -13,7 +13,7 @@ function goodApi(): Record<string, unknown> {
     [`${R}/actions/permissions/fork-pr-contributor-approval`]: { approval_policy: "all_external_contributors" },
     [`${R}/environments/release`]: { name: "release", deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } },
     [`${R}/environments/release/deployment-branch-policies`]: { branch_policies: [{ name: "v*", type: "tag" }] },
-    [`${R}/environments/release/secrets`]: { secrets: [{ name: "NPM_TOKEN" }, { name: "PLUGINS_DEPLOY_KEY" }, { name: "VPS_SSH_KEY" }] },
+    [`${R}/environments/release/secrets`]: { secrets: [{ name: "PLUGINS_DEPLOY_KEY" }, { name: "VPS_SSH_KEY" }] },
     [`${R}/actions/secrets`]: { secrets: [] },
     [`${R}/actions/organization-secrets`]: { secrets: [] },
     [`${R}/rulesets`]: [{ id: 7, target: "tag" }],
@@ -35,6 +35,7 @@ function run(api: Record<string, unknown>, extraEnv: Record<string, string> = {}
 describe("scripts/check-public-ready.sh", () => {
   it("passes when every setting is right", () => {
     const r = run(goodApi());
+    expect(r.lines.join("\n")).not.toContain("NPM_TOKEN");
     expect(r.lines.length).toBeGreaterThanOrEqual(7);
     expect(r.lines.join("\n")).not.toContain("runner group");
     for (const l of r.lines) expect(l).toMatch(/^ok: /);
@@ -51,9 +52,9 @@ describe("scripts/check-public-ready.sh", () => {
 
   it("fails when a release secret is still a repo secret", () => {
     const api = goodApi();
-    api[`${R}/actions/secrets`] = { secrets: [{ name: "NPM_TOKEN" }] };
+    api[`${R}/actions/secrets`] = { secrets: [{ name: "VPS_SSH_KEY" }] };
     const r = run(api);
-    expect(r.lines.some((l) => /^FAIL: .*NPM_TOKEN/.test(l))).toBe(true);
+    expect(r.lines.some((l) => /^FAIL: .*VPS_SSH_KEY/.test(l))).toBe(true);
     expect(r.code).not.toBe(0);
   });
 
@@ -102,7 +103,7 @@ describe("scripts/check-public-ready.sh", () => {
   it("combines paginated pages (gh --paginate prints one document per page)", () => {
     const api = goodApi();
     // Page one has the other secrets, page two the rest: all three must be found.
-    api[`${R}/environments/release/secrets`] = [{ secrets: [{ name: "NPM_TOKEN" }] }, { secrets: [{ name: "PLUGINS_DEPLOY_KEY" }, { name: "VPS_SSH_KEY" }] }];
+    api[`${R}/environments/release/secrets`] = [{ secrets: [{ name: "PLUGINS_DEPLOY_KEY" }] }, { secrets: [{ name: "VPS_SSH_KEY" }] }];
     const r = run(api);
     for (const l of r.lines) expect(l).toMatch(/^ok: /);
     expect(r.code).toBe(0);
