@@ -1,0 +1,240 @@
+name: release
+# Pushing a tag like v0.4.1 releases everything at that version (docs/cli-downloads.md). Every job runs on
+# GitHub-hosted runners, which are free for this public repo:
+# - build (ubuntu-latest): the Linux and Windows `agenthub` binaries.
+# - darwin (macos-latest): the two macOS binaries, which need codesign (an ad-hoc signature). No secrets.
+# - release: refuses to go on without all five binaries; adds SHA256SUMS and LICENSE and publishes the
+#   GitHub release. Nothing below runs without it, so a release is never partial.
+# - npm: @theagenthub/cli, @theagenthub/opencode and @theagenthub/pi, with the NPM_TOKEN secret.
+# - plugin-repo: the public plugin repo, with the PLUGINS_DEPLOY_KEY secret (docs/plugins.md).
+# - image: the hub's Docker image on ghcr.io/division-software/theagenthub, for amd64 and arm64.
+# - publish-get, deploy-hub: with the VPS_SSH_HOST and VPS_SSH_KNOWN_HOSTS variables and the VPS_SSH_KEY
+#   secret, the binaries go to get.theagenthub.app and the hub server is updated to the tag
+#   (docs/deploy-server.md). Without them both are skipped.
+# The secrets (NPM_TOKEN, PLUGINS_DEPLOY_KEY, VPS_SSH_KEY) live in the `release` environment, which only
+# v* tags may use; the jobs that need them name it. SSH keys live in $RUNNER_TEMP for one job
+# (ci/ssh-key.sh).
+# The binaries go from job to job through the Actions cache, keyed by the run, not as artifacts:
+# artifact storage is shared by the whole org and can fill up, while the cache is this repo's own.
+# Running it by hand on a tag (Run workflow, then pick the tag) redoes a release; versions that are
+# already on npm are skipped.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="v$(node -p 'require("./package.json").version')"
+          [ "$version" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME doesn't match package.json ($version)"; exit 1; }
+      - run: npm ci
+      - run: node scripts/build-cli.mjs --target linux-x64,linux-arm64,windows-x64
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          key: agenthub-bin-linux-windows-${{ github.run_id }}
+          path: dist-bin/agenthub-*
+  darwin:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node scripts/build-cli.mjs --target darwin-arm64,darwin-x64
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          key: agenthub-bin-darwin-${{ github.run_id }}
+          path: dist-bin/agenthub-*
+  release:
+    needs: [build, darwin]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          key: agenthub-bin-linux-windows-${{ github.run_id }}
+          path: dist-bin/agenthub-*
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          key: agenthub-bin-darwin-${{ github.run_id }}
+          path: dist-bin/agenthub-*
+          fail-on-cache-miss: true
+      - name: All five binaries
+        working-directory: dist-bin
+        run: |
+          for f in agenthub-linux-x64 agenthub-linux-arm64 agenthub-darwin-arm64 agenthub-darwin-x64 agenthub-windows-x64.exe; do
+            [ -s "$f" ] || { echo "::error::$f is missing; not publishing a partial release"; exit 1; }
+          done
+          ls -l
+      - name: Checksums
+        working-directory: dist-bin
+        run: sha256sum agenthub-* > SHA256SUMS
+      - name: License
+        run: cp LICENSE dist-bin/LICENSE
+      - name: Publish
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist-bin/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          else
+            gh release create "$GITHUB_REF_NAME" dist-bin/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --latest
+          fi
+  npm:
+    # Publishes with the NPM_TOKEN secret: a granular access token with read and write on the three
+    # @theagenthub packages. (npm's trusted publishing works only on GitHub-hosted runners.)
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: node scripts/build-plugins.mjs
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          [ -n "$NODE_AUTH_TOKEN" ] || { echo "::error::add the NPM_TOKEN secret to the release environment (docs/cli-downloads.md)"; exit 1; }
+          scripts/publish-npm.sh
+  plugin-repo:
+    # Needs the PLUGINS_DEPLOY_KEY secret: a private key whose public half is a deploy key with
+    # write access on division-software/agenthub-plugins.
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: node scripts/build-plugins.mjs
+      - name: SSH key
+        env:
+          SSH_KEY: ${{ secrets.PLUGINS_DEPLOY_KEY }}
+        run: |
+          [ -n "$SSH_KEY" ] || { echo "::error::add the PLUGINS_DEPLOY_KEY secret (docs/plugins.md)"; exit 1; }
+          # GitHub's SSH host keys, from its API over HTTPS.
+          SSH_KNOWN_HOSTS="$(curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .')" ci/ssh-key.sh
+      - name: Publish
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: scripts/publish-plugin-repo.sh
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"
+  publish-get:
+    # The public downloads behind `curl -fsSL https://get.theagenthub.app | sh`.
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v') && vars.VPS_SSH_HOST != ''
+    environment: release
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: node scripts/build-plugins.mjs
+      - name: The release's binaries and license
+        run: gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern 'agenthub-*' --pattern LICENSE --dir dist-bin --clobber
+      - name: SSH key
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.VPS_SSH_KNOWN_HOSTS }}
+        run: ci/ssh-key.sh
+      - name: Publish
+        env:
+          VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST }}
+        run: scripts/publish-cli.sh "$VPS_SSH_HOST" dist-bin
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"
+  image:
+    # The hub's Docker image on GitHub's container registry, for linux/amd64 and linux/arm64. It logs in
+    # with the job's own token (packages: write), no secret.
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Version
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/division-software/theagenthub:${{ steps.version.outputs.version }}
+            ghcr.io/division-software/theagenthub:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/division-software/theagenthub
+            org.opencontainers.image.licenses=PolyForm-Shield-1.0.0
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+  deploy-hub:
+    # Updates the hub server to the tag: scripts/deploy-hub.sh pushes it over SSH, checks it out,
+    # pulls the image and restarts the containers, then waits for the hub's healthcheck.
+    needs: [release, image]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.VPS_SSH_HOST != ''
+    environment: release
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-hub
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0   # the server's checkout may be several releases behind
+      - name: SSH key
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.VPS_SSH_KNOWN_HOSTS }}
+        run: ci/ssh-key.sh
+      - name: Deploy
+        env:
+          VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST }}
+        run: scripts/deploy-hub.sh "$VPS_SSH_HOST" "$GITHUB_REF_NAME"
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"

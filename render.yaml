@@ -1,0 +1,27 @@
+# Render Blueprint: a Docker web service plus a Postgres database.
+services:
+  - type: web
+    name: agenthub
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: agenthub-db
+          property: connectionString
+      - key: AGENTHUB_SESSION_SECRET
+        generateValue: true
+      - key: AGENTHUB_TOKEN_KEY        # openssl rand -base64 32
+        sync: false
+      - key: AGENTHUB_BASE_URL         # e.g. https://agenthub.onrender.com
+        sync: false
+      - key: AGENTHUB_GITHUB_CLIENT_ID
+        sync: false
+      - key: AGENTHUB_GITHUB_CLIENT_SECRET
+        sync: false
+      - key: AGENTHUB_GITHUB_WEBHOOK_SECRET  # optional: turns on webhook triggers (docs/wiki/Triggers.md)
+        sync: false
+databases:
+  - name: agenthub-db
+    databaseName: agenthub

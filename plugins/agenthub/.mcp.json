@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agenthub": {
+      "type": "http",
+      "url": "https://hub.theagenthub.app/mcp"
+    }
+  }
+}

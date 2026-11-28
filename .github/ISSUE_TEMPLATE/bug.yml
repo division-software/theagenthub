@@ -1,0 +1,30 @@
+name: Bug
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran or did, and what you saw (errors, output).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: harness
+    attributes:
+      label: Harness
+      description: Claude Code, Codex, Copilot CLI, OpenCode, the dashboard, ...
+  - type: input
+    id: version
+    attributes:
+      label: agenthub --version
+  - type: input
+    id: os
+    attributes:
+      label: Operating system

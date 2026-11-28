@@ -1,0 +1,306 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { describe, expect, it } from "vitest";
+import { AMP_MARKER, ampPlugin } from "../src/cli/amp-plugin.js";
+import { cliHooksFile } from "../src/cli/hooks.js";
+import { opencodePlugin } from "../src/cli/opencode-plugin.js";
+
+const tmp = () => mkdtempSync(join(tmpdir(), "agenthub-plugins-"));
+const root = join(import.meta.dirname, "..", "plugins", "agenthub");
+
+/** A stand-in agenthub that echoes how it was called. */
+function fakeAgenthub(dir: string): string {
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  const f = join(bin, "agenthub");
+  writeFileSync(f, '#!/bin/sh\nprintf "%s|%s|%s" "$*" "$AGENTHUB_URL" "$(cat)"\n');
+  chmodSync(f, 0o755);
+  return bin;
+}
+
+function runHook(input: object, env: Record<string, string>, harness = "claude-code"): string {
+  return execFileSync("sh", [join(root, "scripts", "hook.sh"), harness], { input: JSON.stringify(input), env: { PATH: "/usr/bin:/bin", ...env } }).toString();
+}
+
+describe("Claude Code plugin", () => {
+  it("runs the hook script on the same events as `agenthub hooks install claude-code`", () => {
+    const { hooks } = JSON.parse(readFileSync(join(root, "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>> };
+    expect(Object.keys(hooks)).toEqual(["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"]);
+    for (const groups of Object.values(hooks)) expect(groups[0]!.hooks[0]!.command).toBe('sh "${CLAUDE_PLUGIN_ROOT}/scripts/hook.sh" claude-code');
+    expect(hooks.PostToolUse![0]!.matcher).toBe("*");
+    const mcp = JSON.parse(readFileSync(join(root, ".mcp.json"), "utf8"));
+    // A fixed public URL, as the Claude plugin directory asks; VS Code doesn't expand user_config either.
+    expect(mcp.mcpServers.agenthub).toEqual({ type: "http", url: "https://hub.theagenthub.app/mcp" });
+    const manifest = JSON.parse(readFileSync(join(root, ".claude-plugin", "plugin.json"), "utf8"));
+    expect(manifest.privacyPolicyUrl).toBe("https://theagenthub.app/privacy");
+    expect(Object.keys(manifest.userConfig)).toEqual(["auto_update", "wake_when_idle"]);
+
+    // Codex: its own manifest, hooks (SessionEnd capped at 3 s) and MCP file.
+    const codex = JSON.parse(readFileSync(join(root, ".codex-plugin", "plugin.json"), "utf8"));
+    expect([codex.skills, codex.mcpServers, codex.hooks]).toEqual(["./skills/", "./codex.mcp.json", "./hooks/codex.json"]);
+    const codexHooks = JSON.parse(readFileSync(join(root, "hooks", "codex.json"), "utf8")).hooks;
+    expect(Object.keys(codexHooks)).toEqual(Object.keys(hooks));
+    expect(codexHooks.SessionStart[0].hooks[0].command).toBe('sh "${PLUGIN_ROOT}/scripts/hook.sh" codex');
+    expect(codexHooks.SessionEnd[0].hooks[0].timeout).toBe(3);
+  });
+
+  it("formats for Codex", () => {
+    const dir = tmp();
+    const bin = fakeAgenthub(dir);
+    expect(runHook({ hook_event_name: "Stop" }, { HOME: dir, PATH: `${bin}:/usr/bin:/bin` }, "codex")).toMatch(/^notify --format codex --plugin\|/);
+  });
+
+  it("passes the hook's JSON to agenthub notify --plugin, and AGENTHUB_URL through", () => {
+    const dir = tmp();
+    const bin = fakeAgenthub(dir);
+    const input = { hook_event_name: "PostToolUse", session_id: "s1" };
+    expect(runHook(input, { HOME: dir, PATH: `${bin}:/usr/bin:/bin` })).toBe(`notify --format claude-code --plugin||${JSON.stringify(input)}`);
+    expect(runHook(input, { HOME: dir, PATH: `${bin}:/usr/bin:/bin`, AGENTHUB_URL: "https://mine" })).toContain("|https://mine|");
+  });
+
+  it("names no harness config file and downloads nothing", () => {
+    const script = readFileSync(join(root, "scripts", "hook.sh"), "utf8");
+    expect(script).not.toMatch(/settings(\.local)?\.json|hooks\.json|\| *sh\b|curl|wget/);
+  });
+
+  it("finds agenthub in ~/.local/bin when it isn't on PATH, and stays quiet without it", () => {
+    const dir = tmp();
+    const bin = fakeAgenthub(dir);
+    mkdirSync(join(dir, ".local"));
+    execFileSync("mv", [bin, join(dir, ".local", "bin")]);
+    expect(runHook({ hook_event_name: "Stop" }, { HOME: dir })).toMatch(/^notify --format claude-code --plugin\|/);
+    expect(runHook({ hook_event_name: "Stop" }, { HOME: tmp() })).toBe("");
+    // Without it, the session-start notice says how to get it; the plugin installs nothing.
+    const data = tmp();
+    expect(runHook({ hook_event_name: "SessionStart" }, { HOME: tmp(), CLAUDE_PLUGIN_DATA: data })).toContain("the agenthub CLI isn't installed");
+    expect(readdirSync(data)).toEqual([]);
+  });
+
+  it("finds `agenthub hooks install` hooks, so notify --plugin can step aside", () => {
+    const home = tmp();
+    const project = tmp();
+    expect(cliHooksFile("claude-code", project, home, {})).toBeUndefined();
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "agenthub notify --format claude-code" }] }] } }));
+    expect(cliHooksFile("claude-code", project, home, {})).toBe(join(home, ".claude", "settings.json"));
+    const codexHome = join(home, "codex");
+    mkdirSync(codexHome);
+    expect(cliHooksFile("codex", project, home, { CODEX_HOME: codexHome })).toBeUndefined();
+    writeFileSync(join(codexHome, "hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "agenthub notify --format codex" }] }] } }));
+    expect(cliHooksFile("codex", project, home, { CODEX_HOME: codexHome })).toBe(join(codexHome, "hooks.json"));
+  });
+});
+
+describe("Claude Code plugin's wake hook", () => {
+  /** A stand-in agenthub whose `wait` exits with $CODE, printing $OUT. */
+  function fakeWait(dir: string): string {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "agenthub"), '#!/bin/sh\ncat >/dev/null\n[ -n "$OUT" ] && printf "%s" "$OUT"\nexit "${CODE:-0}"\n');
+    chmodSync(join(bin, "agenthub"), 0o755);
+    return bin;
+  }
+  function runWait(env: Record<string, string>): { status: number; out: string } {
+    try {
+      const out = execFileSync("sh", [join(root, "scripts", "hook.sh"), "claude-code", "wait"], { input: JSON.stringify({ hook_event_name: "Stop" }), env: { PATH: "/usr/bin:/bin", ...env } });
+      return { status: 0, out: out.toString() };
+    } catch (err) {
+      const e = err as { status: number; stdout: Buffer };
+      return { status: e.status, out: e.stdout.toString() };
+    }
+  }
+
+  it("is a background Stop hook that Claude Code wakes the session on", () => {
+    const { hooks } = JSON.parse(readFileSync(join(root, "hooks", "hooks.json"), "utf8"));
+    expect(hooks.Stop[0].hooks[1]).toEqual({ type: "command", command: 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/hook.sh" claude-code wait', asyncRewake: true, timeout: 43260 });
+    const wakeManifest = JSON.parse(readFileSync(join(root, ".claude-plugin", "plugin.json"), "utf8"));
+    expect(wakeManifest.userConfig.wake_when_idle.default).toBe(true);
+  });
+
+  it("exits 2 with the summaries only when agenthub wait has something to say", () => {
+    const dir = tmp();
+    const env = { HOME: dir, PATH: `${fakeWait(dir)}:/usr/bin:/bin`, CLAUDE_PROJECT_DIR: tmp() };
+    expect(runWait({ ...env, CODE: "2", OUT: "1 new message" })).toEqual({ status: 2, out: "1 new message\n" });
+    // An agenthub too old to know `wait` exits 2 with only usage on stderr: no wake.
+    expect(runWait({ ...env, CODE: "2" })).toEqual({ status: 0, out: "" });
+    expect(runWait({ ...env, CODE: "0" })).toEqual({ status: 0, out: "" });
+    expect(runWait({ ...env, CODE: "2", OUT: "x", CLAUDE_PLUGIN_OPTION_WAKE_WHEN_IDLE: "false" })).toEqual({ status: 0, out: "" });
+  });
+});
+
+describe("OpenCode npm package", () => {
+  it("is the same plugin, finding agenthub through AGENTHUB_BIN", async () => {
+    const dir = tmp();
+    const file = join(dir, "index.js");
+    writeFileSync(file, opencodePlugin("agenthub", "package"));
+    expect(readFileSync(file, "utf8")).toMatch(/^\/\/ Agent Hub plugin for OpenCode, from the @theagenthub\/opencode npm package\./);
+    const fake = join(dir, "fake");
+    writeFileSync(fake, '#!/bin/sh\ncat >/dev/null\necho "from $5"\n');
+    chmodSync(fake, 0o755);
+    process.env.AGENTHUB_BIN = fake;
+    try {
+      const mod = (await import(pathToFileURL(file).href)) as { AgentHub: (ctx: { directory: string }) => Promise<Record<string, (...a: unknown[]) => Promise<void>>> };
+      const hooks = await mod.AgentHub({ directory: dir });
+      const tool = { output: "ok" };
+      await hooks["tool.execute.after"]!({ sessionID: "s" }, tool);
+      expect(tool.output).toBe("ok\n\n<agenthub>\nfrom post-tool\n</agenthub>");
+    } finally {
+      delete process.env.AGENTHUB_BIN;
+    }
+  });
+});
+
+describe("OpenCode plugin's wake", () => {
+  it("sends what `agenthub wait` prints as a new prompt once the session is idle", async () => {
+    const dir = tmp();
+    const file = join(dir, "agenthub.js");
+    const fake = join(dir, "fake");
+    // `wait` reports a message; everything else prints nothing.
+    writeFileSync(fake, '#!/bin/sh\ncat >/dev/null\nif [ "$1" = wait ]; then echo "review_request from alice"; exit 2; fi\n');
+    chmodSync(fake, 0o755);
+    writeFileSync(file, opencodePlugin(fake));
+    const sent: unknown[] = [];
+    const client = { session: { promptAsync: async (req: unknown) => void sent.push(req) } };
+    const mod = (await import(pathToFileURL(file).href)) as {
+      AgentHub: (ctx: { directory: string; client: unknown }) => Promise<{ event: (e: unknown) => Promise<void> }>;
+    };
+    const hooks = await mod.AgentHub({ directory: dir, client });
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_1" } } });
+    for (let i = 0; i < 100 && !sent.length; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toEqual([{ path: { id: "ses_1" }, body: { parts: [{ type: "text", text: "review_request from alice" }] } }]);
+  });
+});
+
+describe("OpenCode 2 plugin's wake", () => {
+  it("sends what `agenthub wait` prints with ctx.session.synthetic after a finished run", async () => {
+    const dir = tmp();
+    const file = join(dir, "agenthub2.js");
+    const fake = join(dir, "fake");
+    writeFileSync(fake, '#!/bin/sh\ncat >/dev/null\nif [ "$1" = wait ]; then echo "question from alice"; exit 2; fi\n');
+    chmodSync(fake, 0o755);
+    writeFileSync(file, opencodePlugin(fake));
+    const sent: unknown[] = [];
+    // An event stream that yields one finished run, one interrupted run, then waits.
+    const events = [
+      { type: "session.execution.succeeded", data: { sessionID: "ses_2" } },
+      { type: "session.execution.interrupted", data: { sessionID: "ses_3" } },
+    ];
+    const ctx = {
+      location: { directory: dir },
+      session: { hook: async () => {}, synthetic: async (req: unknown) => void sent.push(req) },
+      tool: { hook: async () => {} },
+      event: {
+        subscribe: async function* ({ signal }: { signal: AbortSignal }) {
+          yield* events;
+          await new Promise((r) => signal.addEventListener("abort", r));
+        },
+      },
+    };
+    const mod = (await import(pathToFileURL(file).href)) as { default: { setup: (c: unknown) => Promise<() => void> } };
+    const cleanup = await mod.default.setup(ctx);
+    for (let i = 0; i < 100 && !sent.length; i++) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 200));
+    cleanup();
+    expect(sent).toEqual([{ sessionID: "ses_2", text: "question from alice", description: "Agent Hub: new message", delivery: "queue", resume: true }]);
+  });
+});
+
+describe("Amp plugin", () => {
+  it("adds notices to prompts and tool results, keeps a turn going for a request, and wakes an idle thread", async () => {
+    const dir = tmp();
+    const fake = join(dir, "fake");
+    // notify prints what each event would; the stop check blocks once; wait reports a message.
+    writeFileSync(
+      fake,
+      `#!/bin/sh
+input=$(cat)
+case "$1 $5" in
+  "notify session-start") echo "join with s-1" ;;
+  "notify post-tool") echo "1 new message" ;;
+  "notify stop") case "$input" in *'"status":"done"'*) [ -f "${dir}/blocked" ] || { touch "${dir}/blocked"; echo '{"decision":"block","reason":"question from alice"}'; } ;; esac ;;
+  "wait "*) echo "review_request from bob"; exit 2 ;;
+esac
+`,
+    );
+    chmodSync(fake, 0o755);
+    const file = join(dir, "agenthub.mjs");
+    writeFileSync(file, ampPlugin(fake));
+    expect(readFileSync(file, "utf8").startsWith(AMP_MARKER)).toBe(true);
+    const handlers: Record<string, (e: unknown) => Promise<unknown>> = {};
+    const appended: Array<{ id: string; msg: unknown; opts: unknown }> = [];
+    const amp = {
+      system: { workspaceRoot: pathToFileURL(dir).href },
+      on: (name: string, h: (e: unknown) => Promise<unknown>) => (handlers[name] = h),
+      threads: { get: (id: string) => ({ appendUserMessage: async (msg: unknown, opts: unknown) => void appended.push({ id, msg, opts }) }) },
+      onDispose: () => {},
+    };
+    const mod = (await import(pathToFileURL(file).href)) as { default: (a: typeof amp) => void };
+    mod.default(amp);
+    const thread = { id: "T-1" };
+
+    expect(await handlers["agent.start"]!({ thread })).toEqual({ message: { content: "join with s-1", display: false } });
+    expect(await handlers["agent.start"]!({ thread })).toBeUndefined();
+    expect(await handlers["tool.result"]!({ thread, status: "done", output: "ok" })).toEqual({ status: "done", output: "ok\n\n1 new message" });
+    // A result that isn't text: the notice goes in as a steering message.
+    expect(await handlers["tool.result"]!({ thread, status: "done", output: { files: [] } })).toBeUndefined();
+    expect(appended.shift()).toEqual({ id: "T-1", msg: { type: "user-message", content: "1 new message" }, opts: { steer: true } });
+
+    // A cancelled turn neither continues nor waits.
+    expect(await handlers["agent.end"]!({ thread, status: "cancelled" })).toBeUndefined();
+    // A request came in during the turn: keep going.
+    expect(await handlers["agent.end"]!({ thread, status: "done" })).toEqual({ action: "continue", userMessage: "question from alice" });
+    // Nothing waiting: go idle, and wake the thread when `agenthub wait` reports a message.
+    expect(await handlers["agent.end"]!({ thread, status: "done" })).toBeUndefined();
+    await expect.poll(() => appended.length).toBe(1);
+    expect(appended[0]).toEqual({ id: "T-1", msg: { type: "user-message", content: "review_request from bob" }, opts: undefined });
+  });
+});
+
+describe("Roo Code extension", () => {
+  it("keeps a finished task going for a request, else wakes it when one arrives", async () => {
+    const { connectRoo } = await import("../plugins/roo/src/bridge.js");
+    const dir = tmp();
+    const fake = join(dir, "fake");
+    writeFileSync(
+      fake,
+      `#!/bin/sh
+input=$(cat)
+echo "$* $input" >> "${dir}/calls"
+case "$1 $5" in
+  "notify stop") case "$input" in *aborted*) ;; *) [ -f "${dir}/blocked" ] || { touch "${dir}/blocked"; echo '{"decision":"block","reason":"question from alice"}'; } ;; esac ;;
+  "wait "*) echo "review_request from bob"; exit 2 ;;
+esac
+`,
+    );
+    chmodSync(fake, 0o755);
+    const listeners: Record<string, (...a: unknown[]) => Promise<void> | void> = {};
+    const sent: string[] = [];
+    let stack = ["t1"];
+    const api = {
+      on: (e: string, fn: (...a: unknown[]) => void) => void (listeners[e] = fn),
+      off: (e: string) => void delete listeners[e],
+      sendMessage: async (m?: string) => void sent.push(m ?? ""),
+      getCurrentTaskStack: () => stack,
+    };
+    const disconnect = connectRoo(api, { command: fake, cwd: () => dir });
+    listeners.taskStarted!("t1");
+    await listeners.taskCompleted!("t1");
+    expect(sent).toEqual(["question from alice"]);
+    await listeners.taskCompleted!("t1");
+    expect(sent).toEqual(["question from alice", "review_request from bob"]);
+    // A task that's no longer on top isn't sent anything.
+    stack = ["t2"];
+    await listeners.taskCompleted!("t1");
+    expect(sent.length).toBe(2);
+    await listeners.taskAborted!("t2");
+    await disconnect();
+    const calls = readFileSync(join(dir, "calls"), "utf8");
+    expect(calls).toContain("notify --format roo --event stop");
+    expect(calls).toContain("notify --format roo --event session-end");
+    expect(calls).not.toContain("session_id");
+    expect(listeners.taskCompleted).toBeUndefined();
+  });
+});

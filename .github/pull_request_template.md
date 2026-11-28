@@ -1,0 +1,1 @@
+We don't accept pull requests from outside the team yet; if you're not on it, please open an issue instead, and we'll close this pull request with a pointer to it. See [CONTRIBUTING.md](../CONTRIBUTING.md).
