@@ -45,7 +45,7 @@ if j=$(apilist "$R/environments/release/deployment-branch-policies"); then
   else fail "the release environment should allow exactly one rule: tags matching v*"; fi
 else cant "read the release environment's deployment rules"; fi
 
-secrets="NPM_TOKEN PLUGINS_DEPLOY_KEY VPS_SSH_KEY"
+secrets="PLUGINS_DEPLOY_KEY VPS_SSH_KEY"
 if j=$(apilist "$R/environments/release/secrets"); then
   for s in $secrets; do
     if printf %s "$j" | jq -e --arg s "$s" 'any(.secrets[]; .name == $s)' >/dev/null; then ok "$s is a release environment secret"

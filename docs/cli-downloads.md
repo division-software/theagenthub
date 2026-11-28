@@ -51,20 +51,20 @@ The tag starts [`release.yml`](../.github/workflows/release.yml). Its jobs run o
 | Job | What it publishes | Needs |
 | --- | --- | --- |
 | `build`, `darwin`, `release` | The Linux and Windows binaries, the macOS ones (built on a GitHub macOS runner, since they need `codesign`) and `SHA256SUMS`, as the GitHub release for the tag. It stops if a binary is missing, and nothing below runs. | nothing |
-| `npm` | `@theagenthub/cli`, `@theagenthub/opencode` and `@theagenthub/pi` | the `NPM_TOKEN` secret (below) |
+| `npm` | `@theagenthub/cli`, `@theagenthub/opencode` and `@theagenthub/pi` | npm trusted publishing (below) |
 | `plugin-repo` | The public plugin repo, [division-software/agenthub-plugins](https://github.com/division-software/agenthub-plugins) | the `PLUGINS_DEPLOY_KEY` secret ([plugins.md](plugins.md#releasing)) |
 | `image` | The hub's Docker image, `ghcr.io/division-software/theagenthub:<version>` and `:latest`, for `linux/amd64` and `linux/arm64` (the job's own token, no secret) | `release` |
 | `publish-get` | The binaries, `SHA256SUMS`, `LICENSE` and the plugin marketplace on get.theagenthub.app | the `VPS_SSH_*` settings (below) |
 | `deploy-hub` | Updates the hub server to the tag: pulls the `image` job's image and restarts ([deploy-server.md](deploy-server.md#updating)), so it waits for `image` too | the `VPS_SSH_*` settings (below) |
 
-Without the `VPS_SSH_*` settings, `publish-get` and `deploy-hub` are skipped. If a job fails, fix it and run the workflow again by hand: **Actions**, then **release**, then **Run workflow** on the tag. Versions that are already on npm are skipped, so that's safe. To publish only the npm packages of a tag (say its `npm` job failed and its own workflow can't run again), run the **npm** workflow from that tag: `gh workflow run npm.yml --ref v<version> -f tag=v<version>` (or **Actions**, then **npm**, then **Run workflow**, picking the tag in both places). Run from `main`, GitHub refuses it ("not allowed to deploy to release"), since the `release` environment only serves tags.
+Without the `VPS_SSH_*` settings, `publish-get` and `deploy-hub` are skipped. If a job fails, fix it and run the workflow again by hand: **Actions**, then **release**, then **Run workflow** on the tag. Versions that are already on npm are skipped, so that's safe. To publish only the npm packages of a tag again (say its `npm` job failed), re-run that job: open the tag's **release** run and choose **Re-run failed jobs** (`gh run rerun <run id> --failed`).
 
 ### The runners
 
 Every workflow runs on GitHub-hosted runners, which are free for this public repo:
 
 - **CI** (`ci.yml`, on pull requests and pushes to `main`) runs on `ubuntu-latest`, with Postgres as a service container and the tests on 3 workers. It gets a read-only token and no secrets, so a pull request from a fork can't publish anything.
-- **Releases** (`release.yml` and `npm.yml`) run on `ubuntu-latest`, and the two macOS binaries on `macos-latest` (an ad-hoc `codesign` signature is enough). They run only on tags and by hand, which takes write access. CI doesn't build the Docker image; the `image` job does that on a tag, through QEMU for arm64.
+- **Releases** (`release.yml`) run on `ubuntu-latest`, and the two macOS binaries on `macos-latest` (an ad-hoc `codesign` signature is enough). They run only on tags and by hand, which takes write access. CI doesn't build the Docker image; the `image` job does that on a tag, through QEMU for arm64.
 
 SSH keys stay in the job's temp directory ([`ci/ssh-key.sh`](../ci/ssh-key.sh)), and git gets its name and email from the environment. The binaries pass between jobs through the Actions cache, not as artifacts, since the org's artifact storage is shared and fills up.
 
@@ -76,8 +76,7 @@ The `image` job pushes to GitHub's container registry, where a new package start
 
 The secrets go in the **`release`** environment (**Settings**, then **Environments**), whose deployment rule allows only `v*` tags, so nothing but a release can read them. A tag ruleset lets only admins create, move or delete `v*` tags. The variables stay under **Settings**, then **Secrets and variables**, then **Actions**. **Settings**, then **Actions**, must also require approval for workflows from all outside contributors. [`scripts/check-public-ready.sh`](../scripts/check-public-ready.sh) checks all of this.
 
-- **`NPM_TOKEN`** (secret): on npmjs.com, **Access Tokens**, then **Generate New Token**, **Granular Access Token**, with **Read and write** on the three `@theagenthub` packages (or the `theagenthub` organization) and an expiry you'll renew. Your packages require two-factor authentication to publish, so check **Bypass two-factor authentication (2FA)** when you make it. npm's trusted publishing works only on GitHub-hosted runners, so the self-hosted runner publishes with this token. npm plans to stop direct publishing with 2FA-bypass tokens around January 2027; after that, publish with npm's staged publishing, or move the `npm` job to a GitHub-hosted runner with trusted publishing.
-- **npm trusted publishing (when the release ran on GitHub-hosted runners).** For each of the three packages, on npmjs.com open the package, then **Settings**, then **Trusted publishing**, and add GitHub Actions with organization `division-software`, repository `theagenthub` and workflow `release.yml`. The packages then publish with provenance.
+- **npm trusted publishing** (no npm token): for each of the three packages, on npmjs.com open the package, then **Settings**, then **Trusted publishing**, and add GitHub Actions with organization `division-software`, repository `theagenthub`, workflow `release.yml` and environment `release`. The `npm` job then publishes with GitHub's OIDC token, and npm shows provenance for each version.
 - **`PLUGINS_DEPLOY_KEY`** (secret): see [plugins.md](plugins.md#releasing).
 - **`VPS_SSH_HOST`** (variable): the server as `user@<ip>`. That user needs write access to `/opt/agenthub` and to Docker (the `docker` group).
 - **`VPS_SSH_KNOWN_HOSTS`** (variable): the output of `ssh-keyscan <ip>`.
