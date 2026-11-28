@@ -5,13 +5,13 @@ name: release
 # - darwin (macos-latest): the two macOS binaries, which need codesign (an ad-hoc signature). No secrets.
 # - release: refuses to go on without all five binaries; adds SHA256SUMS and LICENSE and publishes the
 #   GitHub release. Nothing below runs without it, so a release is never partial.
-# - npm: @theagenthub/cli, @theagenthub/opencode and @theagenthub/pi, with the NPM_TOKEN secret.
+# - npm: @theagenthub/cli, @theagenthub/opencode and @theagenthub/pi, with npm's trusted publishing.
 # - plugin-repo: the public plugin repo, with the PLUGINS_DEPLOY_KEY secret (docs/plugins.md).
 # - image: the hub's Docker image on ghcr.io/division-software/theagenthub, for amd64 and arm64.
 # - publish-get, deploy-hub: with the VPS_SSH_HOST and VPS_SSH_KNOWN_HOSTS variables and the VPS_SSH_KEY
 #   secret, the binaries go to get.theagenthub.app and the hub server is updated to the tag
 #   (docs/deploy-server.md). Without them both are skipped.
-# The secrets (NPM_TOKEN, PLUGINS_DEPLOY_KEY, VPS_SSH_KEY) live in the `release` environment, which only
+# The secrets (PLUGINS_DEPLOY_KEY, VPS_SSH_KEY) live in the `release` environment, which only
 # v* tags may use; the jobs that need them name it. SSH keys live in $RUNNER_TEMP for one job
 # (ci/ssh-key.sh).
 # The binaries go from job to job through the Actions cache, keyed by the run, not as artifacts:
@@ -99,11 +99,16 @@ jobs:
             gh release create "$GITHUB_REF_NAME" dist-bin/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --latest
           fi
   npm:
-    # Publishes with the NPM_TOKEN secret: a granular access token with read and write on the three
-    # @theagenthub packages. (npm's trusted publishing works only on GitHub-hosted runners.)
+    # Publishes with npm's trusted publishing: GitHub vouches for this workflow, job environment and repo
+    # (an OIDC token), so there's no npm token to keep, and npm adds provenance. Each package trusts
+    # division-software/theagenthub, workflow release.yml, environment release (docs/cli-downloads.md).
+    # To publish a tag's packages again, re-run this job; versions already on npm are skipped.
     needs: release
     if: startsWith(github.ref, 'refs/tags/v')
     environment: release
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -113,12 +118,10 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: npm ci
       - run: node scripts/build-plugins.mjs
+      # Trusted publishing needs npm 11.5.1 or later; Node 22 comes with npm 10.
+      - run: npm install -g npm@11.6.2
       - name: Publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          [ -n "$NODE_AUTH_TOKEN" ] || { echo "::error::add the NPM_TOKEN secret to the release environment (docs/cli-downloads.md)"; exit 1; }
-          scripts/publish-npm.sh
+        run: scripts/publish-npm.sh
   plugin-repo:
     # Needs the PLUGINS_DEPLOY_KEY secret: a private key whose public half is a deploy key with
     # write access on division-software/agenthub-plugins.
