@@ -10,3 +10,7 @@ dist-plugins/
 deploy/server/get/plugins/
 .vitest/
 .DS_Store
+
+# Internal planning notes (specs, plans, designs) stay local
+docs/superpowers/
+docs/design/
