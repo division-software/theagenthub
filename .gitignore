@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.log
+.env
+dist-bin/
+deploy/server/site/
+deploy/server/get/releases/
+deploy/server/get/latest
+dist-plugins/
+deploy/server/get/plugins/
+.vitest/
+.DS_Store

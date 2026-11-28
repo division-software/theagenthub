@@ -1,0 +1,14 @@
+{
+  "name": "agenthub-wiki-site",
+  "private": true,
+  "type": "module",
+  "description": "Builds docs/wiki into the static site served at wiki.theagenthub.app.",
+  "scripts": {
+    "build": "node --experimental-strip-types build.mjs",
+    "cli-reference": "node --experimental-strip-types cli-reference.mjs",
+    "serve": "npm run build && cd dist && python3 -m http.server 8081"
+  },
+  "dependencies": {
+    "marked": "18.1.1"
+  }
+}

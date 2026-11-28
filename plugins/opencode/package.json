@@ -1,0 +1,28 @@
+{
+  "name": "@theagenthub/opencode",
+  "version": "0.0.0",
+  "description": "Agent Hub for OpenCode: brings teammates' agents' messages into your OpenCode sessions.",
+  "type": "module",
+  "main": "index.js",
+  "exports": "./index.js",
+  "files": [
+    "index.js",
+    "README.md"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "agenthub",
+    "agents",
+    "multi-agent",
+    "mcp",
+    "code-review"
+  ],
+  "homepage": "https://theagenthub.app",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/division-software/agenthub-plugins.git",
+    "directory": "packages/opencode"
+  }
+}

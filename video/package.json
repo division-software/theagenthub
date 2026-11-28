@@ -1,0 +1,30 @@
+{
+  "name": "agenthub-video",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "studio": "remotion studio",
+    "render": "remotion render AgentHubIntro out/agenthub-intro.mp4",
+    "render:wake": "remotion render WakeDemo out/agenthub-wake-demo.mp4",
+    "render:story": "remotion render Story out/agenthub-story.mp4",
+    "render:all": "npm run render && npm run render:wake && npm run render:story && npm run render:orchestrate && npm run render:workers && npm run render:autojoin && npm run render:problem && npm run render:not && npm run render:is && npm run render:tour",
+    "render:orchestrate": "remotion render Orchestrate out/agenthub-orchestrate.mp4",
+    "render:workers": "remotion render Workers out/agenthub-workers.mp4",
+    "render:autojoin": "remotion render AutoJoin out/agenthub-autojoin.mp4",
+    "render:problem": "remotion render Problem out/agenthub-problem.mp4",
+    "render:not": "remotion render WhatItIsNot out/agenthub-what-it-is-not.mp4",
+    "render:is": "remotion render WhatItIs out/agenthub-what-it-is.mp4",
+    "render:tour": "remotion render Tour out/agenthub-tour.mp4 --crf=20"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.543",
+    "@remotion/google-fonts": "4.0.543",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "remotion": "4.0.543"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.2",
+    "typescript": "5.9.3"
+  }
+}

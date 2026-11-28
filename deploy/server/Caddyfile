@@ -1,0 +1,39 @@
+# Caddy gets and renews the HTTPS certificate on its own. The domain's DNS must
+# point at this server first (on Cloudflare: "DNS only", grey cloud).
+
+{$HUB_DOMAIN} {
+	encode gzip
+	# Caddy flushes server-sent events (/api/stream) immediately, so no buffering settings are needed.
+	reverse_proxy hub:8787
+}
+
+# The CLI installer and its binaries (docs/cli-downloads.md), from get/ next to this file.
+# Set GET_DOMAIN in .env (like get.theagenthub.app) to turn it on. Unset, it only answers
+# plain HTTP for get.localhost, so nothing is exposed.
+{$GET_DOMAIN:http://get.localhost} {
+	root * /srv/get
+	encode gzip
+	# `curl -fsSL https://get.theagenthub.app | sh` gets the shell installer, and
+	# `irm https://get.theagenthub.app | iex` (PowerShell) gets the Windows one.
+	@powershell {
+		path /
+		header User-Agent *PowerShell*
+	}
+	rewrite @powershell /install.ps1
+	rewrite / /install.sh
+	@text path / /install.sh /install.ps1 /latest /releases/*/SHA256SUMS
+	header @text Content-Type "text/plain; charset=utf-8"
+	@fresh path / /install.sh /install.ps1 /latest /plugins/marketplace.json
+	header @fresh Cache-Control "no-cache"
+	header /releases/* Cache-Control "public, max-age=86400"
+	# Plugin zips are named by version, like the releases.
+	header /plugins/claude-code/* Cache-Control "public, max-age=86400"
+	file_server
+}
+
+# Your own website from deploy/server/site/. Uncomment and set your domain:
+# theagenthub.app, www.theagenthub.app {
+# 	root * /srv/site
+# 	encode gzip
+# 	file_server
+# }

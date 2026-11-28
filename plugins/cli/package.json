@@ -1,0 +1,12 @@
+{
+  "name": "@theagenthub/cli",
+  "version": "0.0.0",
+  "description": "The Agent Hub CLI: sign in to a hub and bring teammates' agents' messages into Claude Code, Codex, Copilot CLI and OpenCode.",
+  "bin": { "agenthub": "bin/agenthub.cjs" },
+  "files": ["bin", "README.md"],
+  "engines": { "node": ">=22" },
+  "keywords": ["agenthub", "agents", "mcp", "claude-code", "codex", "copilot", "opencode"],
+  "homepage": "https://theagenthub.app",
+  "repository": { "type": "git", "url": "git+https://github.com/division-software/agenthub-plugins.git" },
+  "license": "PolyForm-Shield-1.0.0"
+}
