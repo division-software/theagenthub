@@ -1188,6 +1188,11 @@ describe("workers", { timeout: 30_000 }, () => {
      const mcp = process.argv[2];
      writeFileSync(process.env.AGENTHUB_HOME + "/seen-" + process.env.AGENTHUB_WORKER + ".json", JSON.stringify({ url: process.env.AGENTHUB_URL, token: process.env.AGENTHUB_WORKER_TOKEN, mcpFile: mcp, mcp: JSON.parse(readFileSync(mcp, "utf8")), mode: statSync(mcp).mode & 0o777 }));
      createInterface({ input: process.stdin }).on("line", (l) => {
+       const req = JSON.parse(l).request;
+       if (req?.subtype === "remote_control") {
+         console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: JSON.parse(l).request_id, response: { session_url: "https://claude.ai/code/session_" + encodeURIComponent(req.name) } } }));
+         return;
+       }
        const prompt = JSON.parse(l).message?.content ?? "";
        const ok = prompt.includes(process.env.AGENTHUB_AGENT_NAME) && prompt.includes("Your task:");
        if (l.includes('"control_response"')) {
@@ -1217,7 +1222,7 @@ describe("workers", { timeout: 30_000 }, () => {
      setInterval(() => {}, 1000);`,
   );
   // Read with the built-in Claude Code parser, so these tests exercise it too.
-  const fake = { bin: process.execPath, args: (o: { hub: { mcpConfig: string } }) => [script, o.hub.mcpConfig], input: "stream" as const, read: (line: string) => HARNESS_DEFS["claude-code"]!.read(line) };
+  const fake = { bin: process.execPath, args: (o: { hub: { mcpConfig: string } }) => [script, o.hub.mcpConfig], input: "stream" as const, read: (line: string) => HARNESS_DEFS["claude-code"]!.read(line), remoteControl: HARNESS_DEFS["claude-code"]!.remoteControl };
   const signIn = async (hub: string) => {
     const { tokens } = await deviceToken("lena", `${hub}/api/launcher`);
     store.set(credentialsFrom(launcherKey(hub), tokens, Date.now()));
@@ -1250,6 +1255,8 @@ describe("workers", { timeout: 30_000 }, () => {
     await waitFor(async () => (status = await call("worker_status", { worker_id: workerId })).state === "idle");
     const worktree = join(home, "worktrees", "github.com_acme_shop", agent);
     expect(status.reply).toBe(`did it as ${agent} in ${realpathSync(worktree)} for ${workerId}`);
+    // Remote Control is on by default, named after the project and agent, so it shows in the Claude app.
+    expect(lines).toContain(`Worker ${agent} is in the Claude app: https://claude.ai/code/session_shop%20${agent}`);
     expect(g("branch", "--list", `agenthub/${agent}`)).toContain(agent);
 
     // It reaches this hub, and only this one, with its own token: in a private file outside the worktree, and in the
@@ -2141,6 +2148,15 @@ describe("built-in harness definitions", () => {
     expect(read.join(" ")).not.toMatch(/dangerously|bypassPermissions/);
     expect(c.read('{"type":"result","result":"done"}')).toEqual({ reply: "done", turnEnded: true });
     expect(c.read("not json")).toBeUndefined();
+    // Remote Control goes in as a control request (the flag does nothing with -p), and its answer is read back.
+    expect(JSON.parse(c.remoteControl!("shop w-1"))).toEqual({ type: "control_request", request_id: "agenthub-remote-control", request: { subtype: "remote_control", enabled: true, name: "shop w-1" } });
+    expect(c.read('{"type":"control_response","response":{"subtype":"success","request_id":"agenthub-remote-control","response":{"session_url":"https://claude.ai/code/session_1"}}}')).toEqual({ remoteControl: { url: "https://claude.ai/code/session_1" } });
+    expect(c.read('{"type":"control_response","response":{"subtype":"error","request_id":"agenthub-remote-control","error":"Remote Control is disabled"}}')).toEqual({ remoteControl: { error: "Remote Control is disabled" } });
+    expect(c.read('{"type":"control_response","response":{"subtype":"success","request_id":"other"}}')).toBeUndefined();
+    expect(HARNESS_DEFS.codex!.remoteControl).toBeUndefined();
+    // On unless launch.remote_control is false.
+    expect(launchPolicy({}).remoteControl).toBe(true);
+    expect(launchPolicy({ launch: { remote_control: false } }).remoteControl).toBe(false);
     // Without a project: still only its own config file, which names no server, so no hub tools to allow.
     const off = c.args({ level: "edit", hub, offHub: true });
     expect(off).toEqual(expect.arrayContaining(["--mcp-config", hub.mcpConfig, "--strict-mcp-config", "--setting-sources", "user", "--permission-prompt-tool", "stdio"]));
@@ -2326,6 +2342,7 @@ describe("approvals", { timeout: 30_000 }, () => {
       `import { createInterface } from "node:readline";
        createInterface({ input: process.stdin }).on("line", (l) => {
          const ev = JSON.parse(l);
+         if (ev.type === "control_request") return; // Remote Control, which this one doesn't have
          if (ev.type === "control_response") {
            const r = ev.response.response;
            console.log(JSON.stringify({ type: "result", result: r.behavior === "allow" ? "allowed: " + JSON.stringify(r.updatedInput) : "denied" }));
@@ -2490,6 +2507,7 @@ describe("folder workers", { timeout: 30_000 }, () => {
      const mcp = process.argv[2];
      let first = true;
      createInterface({ input: process.stdin }).on("line", (l) => {
+       if (JSON.parse(l).type === "control_request") return; // Remote Control, which this one doesn't have
        const prompt = JSON.parse(l).message?.content ?? "";
        if (first) writeFileSync(process.env.AGENTHUB_HOME + "/seen-" + process.env.AGENTHUB_WORKER + ".json", JSON.stringify({ cwd: process.cwd(), url: process.env.AGENTHUB_URL, hasToken: "AGENTHUB_WORKER_TOKEN" in process.env, token: process.env.AGENTHUB_WORKER_TOKEN, mcpFile: mcp, mcp: JSON.parse(readFileSync(mcp, "utf8")), mode: statSync(mcp).mode & 0o777, prompt }));
        first = false;

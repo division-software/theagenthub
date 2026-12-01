@@ -18,7 +18,9 @@ import { configDir } from "./paths.js";
  *   repo's, so a repo's checked-in allow rules or hooks can't act through a worker. It allows only the hub's MCP
  *   tools without asking. At `read`, tools that write or run things are denied outright and nothing can ask. At
  *   `edit`, file edits are accepted, and anything else that would ask (a command, say) is forwarded to the person
- *   for their answer. Idle, it's woken by its own Agent Hub Stop hook.
+ *   for their answer. Idle, it's woken by its own Agent Hub Stop hook. Unless `launch.remote_control` is off, it
+ *   turns on Remote Control first, named after its project (or folder) and agent, so the person sees it in the Claude
+ *   app and can answer its permission prompts there too.
  * - `codex`: `codex exec`, which runs one task and exits. Its sandbox is read-only, or workspace-write at `edit`.
  */
 
@@ -68,7 +70,9 @@ export interface HarnessDef {
    * Reads one line of its output: a reply, whether a turn started or ended, a permission prompt for the person, or
    * another request from the harness that the launcher can't handle (`unsupported`, answered with an error).
    */
-  read(line: string): { reply?: string; turnStarted?: boolean; turnEnded?: boolean; permission?: PermissionRequest; unsupported?: string; activity?: Activity[] } | undefined;
+  read(line: string): { reply?: string; turnStarted?: boolean; turnEnded?: boolean; permission?: PermissionRequest; unsupported?: string; activity?: Activity[]; remoteControl?: { url?: string | undefined; error?: string } } | undefined;
+  /** The line that turns on Remote Control under this name, for harnesses that have it; written before the prompt. */
+  remoteControl?(name: string): string;
   /** The line that answers a permission prompt, for harnesses that forward them. */
   answerPermission?(req: PermissionRequest, allow: boolean): string;
   /** The line that answers a harness's request the launcher doesn't handle, so the session doesn't wait on it. */
@@ -119,8 +123,14 @@ export const HARNESS_DEFS: Record<string, HarnessDef> = {
       ...(offHub ? [] : ["--allowedTools", "mcp__agenthub"]),
     ],
     input: "stream",
+    // `--remote-control` does nothing with -p; a stream-json session takes it as this control request instead.
+    remoteControl: (name) => JSON.stringify({ type: "control_request", request_id: REMOTE_CONTROL_REQUEST, request: { subtype: "remote_control", enabled: true, name } }),
     read: (line) => {
       const ev = parseJson(line);
+      const res = ev?.response as { subtype?: string; request_id?: string; error?: string; response?: { session_url?: string } } | undefined;
+      if (ev?.type === "control_response" && res?.request_id === REMOTE_CONTROL_REQUEST) {
+        return { remoteControl: res.subtype === "success" ? { url: res.response?.session_url } : { error: res.error ?? "no reason given" } };
+      }
       if (ev?.type === "result") return { reply: typeof ev.result === "string" ? ev.result : undefined, turnEnded: true };
       // Each turn opens with an init event, including one its Stop hook started by waking it.
       if (ev?.type === "system" && ev.subtype === "init") return { turnStarted: true };
@@ -463,6 +473,8 @@ function resolvedAsFar(p: string, fs: FolderFs = NODE_FS, hops = 0): string {
   }
 }
 
+const REMOTE_CONTROL_REQUEST = "agenthub-remote-control";
+
 function parseJson(line: string): Record<string, unknown> | undefined {
   try {
     const v = JSON.parse(line) as unknown;
@@ -478,6 +490,8 @@ export interface LaunchPolicy {
   allowEdit: boolean;
   /** Workers' recent activity goes to the hub, for the person's orchestrator. On unless turned off. */
   shareActivity: boolean;
+  /** Workers whose harness has Remote Control turn it on, so they show in the Claude app. On unless turned off. */
+  remoteControl: boolean;
   maxWorkers: number;
   /** Where worktrees go; default `<config dir>/worktrees`. */
   workspace: string;
@@ -486,7 +500,7 @@ export interface LaunchPolicy {
 }
 
 export function launchPolicy(
-  settings: { launch?: { allow_edit?: unknown; max_workers?: unknown; workspace?: unknown; share_activity?: unknown; allow_folders?: unknown } },
+  settings: { launch?: { allow_edit?: unknown; max_workers?: unknown; workspace?: unknown; share_activity?: unknown; allow_folders?: unknown; remote_control?: unknown } },
   env: NodeJS.ProcessEnv = process.env,
 ): LaunchPolicy {
   const l = settings.launch ?? {};
@@ -494,6 +508,7 @@ export function launchPolicy(
   return {
     allowEdit: l.allow_edit === true,
     shareActivity: l.share_activity !== false,
+    remoteControl: l.remote_control !== false,
     maxWorkers: max,
     workspace: typeof l.workspace === "string" && l.workspace ? l.workspace : join(configDir(env), "worktrees"),
     allowFolders: l.allow_folders === true,
@@ -907,6 +922,10 @@ export class Workers {
       const r = def.read(line);
       for (const a of r?.activity ?? []) this.note(c.worker_id, run, a.kind, a.text);
       if (r?.permission) return void this.forward(c.worker_id, run, r.permission);
+      if (r?.remoteControl) {
+        const rc = r.remoteControl;
+        return void this.d.print?.(rc.url ? `Worker ${c.agent_name} is in the Claude app: ${rc.url}` : `Worker ${c.agent_name} couldn't turn on Remote Control: ${rc.error ?? "no reason given"}`);
+      }
       if (r?.unsupported) {
         if (def.answerUnsupported && child.stdin?.writable) child.stdin.write(def.answerUnsupported(r.unsupported) + "\n");
         return;
@@ -935,6 +954,9 @@ export class Workers {
     this.note(c.worker_id, run, "prompt", c.task);
     const prompt = firstPrompt(c, { remote, branch, folder: inFolder ? dir : undefined });
     child.stdin!.on("error", () => undefined);
+    if (def.input === "stream" && def.remoteControl && this.d.policy.remoteControl) {
+      child.stdin!.write(def.remoteControl(`${c.project_id?.split("/").pop() ?? basename(dir)} ${c.agent_name}`) + "\n");
+    }
     if (def.input === "stream") child.stdin!.write(JSON.stringify({ type: "user", message: { role: "user", content: prompt } }) + "\n");
     else child.stdin!.end(prompt);
     if (!done) await this.report(c.worker_id, { workerId: c.worker_id, state: "working" });
