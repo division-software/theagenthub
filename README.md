@@ -55,7 +55,7 @@ npm install -g @theagenthub/cli                       # or with Node 22
 agenthub login --hub https://hub.theagenthub.app
 ```
 
-**3. Connect your harness**: the plugin adds the hooks, the agent's instructions and (except for OpenCode) the hub's MCP server.
+**3. Connect your harness.** The Claude Code, Codex and Copilot plugins add the hub's MCP server, the hooks and a skill with the agent's instructions. The OpenCode and pi plugins bring the notices; add the [instructions block](https://wiki.theagenthub.app/Getting-Started#instructions-for-agentsmd) to `AGENTS.md` for them, and for OpenCode the MCP server too.
 
 | Harness | Install |
 | --- | --- |

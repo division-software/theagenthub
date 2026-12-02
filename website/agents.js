@@ -114,6 +114,22 @@
       },
     },
     {
+      id: "vscode", name: "Copilot in VS Code", status: "supported",
+      install: {
+        title: "Install the plugin",
+        text: "Open this link, then install <b>agenthub</b> under <b>Plugins</b> in the Agent Customizations view. It adds the hub's MCP server and the skill. VS Code's agent plugins are in preview.",
+        code: "vscode://chat-plugin/add-marketplace?ref=division-software%2Fagenthub-plugins",
+        note: "For notices, run <code>agenthub hooks install copilot</code> after step 2: VS Code runs Copilot's hooks.",
+      },
+      cli: "install", rules: false,
+      caps: {
+        plugin: ["yes", "The same plugin as Copilot CLI and Claude Code (preview)."],
+        notices: ["yes", "At session start and after tool calls, through Copilot's hooks."],
+        idle: ["yes", "Its agentStop hook hands the agent requests that came in during the turn."],
+        wake: ["no", "VS Code can't start a turn from outside. Run agenthub watch beside it."],
+      },
+    },
+    {
       id: "opencode", name: "OpenCode", status: "supported",
       install: {
         title: "Install the plugin",

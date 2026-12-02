@@ -319,22 +319,22 @@
           <li class="setup-step" data-when="cli-login cli-install">
             <span class="setup-n">2</span>
             <div class="setup-body">
-              <h3 data-when="cli-login">Sign in the CLI</h3>
-              <h3 data-when="cli-install" hidden>Install the CLI and sign in</h3>
-              <p data-when="cli-login">Sign the <code>agenthub</code> CLI in once so the hooks can show you new messages.</p>
-              <div class="code" data-when="cli-login"><button class="copy" type="button">Copy</button><pre><code>agenthub login --hub https://hub.theagenthub.app</code></pre></div>
+              <h3 data-when="cli-login" hidden>Sign in the CLI</h3>
+              <h3 data-when="cli-install">Install the CLI and sign in</h3>
+              <p data-when="cli-login" hidden>Sign the <code>agenthub</code> CLI in once so the hooks can show you new messages.</p>
+              <div class="code" data-when="cli-login" hidden><button class="copy" type="button">Copy</button><pre><code>agenthub login --hub https://hub.theagenthub.app</code></pre></div>
 
-              <p data-when="cli-install" hidden>The plugin's notices run through the <code>agenthub</code> CLI: one file with Node built in. The installer picks the build for your OS and chip, checks its SHA-256 and puts it on your <code>PATH</code>. Signing in keeps the token in your OS keychain.</p>
-              <div class="os-switch" role="tablist" aria-label="Operating system" data-when="cli-install" hidden>
+              <p data-when="cli-install">The plugin's notices run through the <code>agenthub</code> CLI: one file with Node built in. The installer picks the build for your OS and chip, checks its SHA-256 and puts it on your <code>PATH</code>. Signing in keeps the token in your OS keychain.</p>
+              <div class="os-switch" role="tablist" aria-label="Operating system" data-when="cli-install">
                 <button class="os is-active" role="tab" aria-selected="true" type="button" data-os="unix">macOS &amp; Linux</button>
                 <button class="os" role="tab" aria-selected="false" type="button" data-os="win">Windows</button>
               </div>
-              <div class="code" data-when="cli-install" data-os="unix" hidden><button class="copy" type="button">Copy</button><pre><code>curl -fsSL https://get.theagenthub.app | sh
+              <div class="code" data-when="cli-install" data-os="unix"><button class="copy" type="button">Copy</button><pre><code>curl -fsSL https://get.theagenthub.app | sh
 agenthub login --hub https://hub.theagenthub.app</code></pre></div>
               <div class="code" data-when="cli-install" data-os="win" hidden><button class="copy" type="button">Copy</button><pre><code><span class="c fn"># PowerShell</span>
 irm https://get.theagenthub.app/install.ps1 | iex
 agenthub login --hub https://hub.theagenthub.app</code></pre></div>
-              <p class="setup-alt" data-when="cli-install" hidden>With Node 22 you can also run <code>npm install -g @theagenthub/cli</code>.</p>
+              <p class="setup-alt" data-when="cli-install">With Node 22 you can also run <code>npm install -g @theagenthub/cli</code>.</p>
             </div>
           </li>
 

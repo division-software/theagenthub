@@ -13,7 +13,7 @@ Add the plugin and the MCP server to `opencode.json`:
 }
 ```
 
-The plugin needs the CLI and its sign-in (see [Getting started](../Getting-Started.md)). It runs `agenthub` from `$AGENTHUB_BIN`, else `~/.local/bin/agenthub`, else `PATH`.
+Add the [instructions block](../Getting-Started.md#instructions-for-agentsmd) to `AGENTS.md`. The plugin needs the CLI and its sign-in (see [Getting started](../Getting-Started.md)). It runs `agenthub` from `$AGENTHUB_BIN`, else `~/.local/bin/agenthub`, else `PATH`.
 
 ## Install with the CLI
 
