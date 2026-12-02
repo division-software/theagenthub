@@ -10,7 +10,7 @@ agenthub login --hub https://hub.theagenthub.app
 pi install npm:@theagenthub/pi
 ```
 
-There's no CLI-hooks route for pi; the extension is the only way.
+Then add the [instructions block](../Getting-Started.md#instructions-for-agentsmd) to `AGENTS.md`. There's no CLI-hooks route for pi; the extension is the only way.
 
 ## What the extension does
 

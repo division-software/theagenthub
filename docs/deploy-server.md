@@ -48,7 +48,7 @@ AGENTHUB_BASE_URL=https://hub.theagenthub.app
 POSTGRES_PASSWORD=$(openssl rand -hex 16)
 AGENTHUB_TOKEN_KEY=$(openssl rand -base64 32)
 AGENTHUB_SESSION_SECRET=$(openssl rand -hex 32)
-AGENTHUB_OPERATORS=github:hyorman
+AGENTHUB_OPERATORS=github:<your-login>
 EOF
 chmod 600 .env
 cat .env
@@ -59,12 +59,12 @@ Copy the printed `AGENTHUB_TOKEN_KEY` into your password manager. If it's lost, 
 ## 5. Start it
 
 ```sh
-docker compose pull                   # the hub's published image, from ghcr.io
+docker compose build hub              # builds the hub's image from this checkout
 docker compose up -d
 docker compose logs -f hub caddy      # Ctrl-C to stop watching
 ```
 
-To build the hub from source instead of pulling it, run `docker compose build hub` first (the first build takes a few minutes). Wait until Caddy logs `certificate obtained successfully`, then open `https://hub.theagenthub.app/healthz`. It should say `{"ok":true}`.
+The first build takes a few minutes. Wait until Caddy logs `certificate obtained successfully`, then open `https://hub.theagenthub.app/healthz`. It should say `{"ok":true}`.
 
 No code host is enabled yet. That's expected: a code host without OAuth credentials stays off.
 
@@ -131,21 +131,21 @@ To restore a dump: `gunzip -c <file>.sql.gz | docker compose exec -T db psql -U 
 
 ## Updating
 
-Each release updates the hub on its own: when the repo has the `VPS_SSH_*` settings, the `deploy-hub` job in the release workflow deploys the tag ([cli-downloads.md](cli-downloads.md#publishing-a-release)). To deploy by hand from a machine with SSH access to the server:
+Each release updates the hub on its own: when the `release` environment has the `VPS_SSH_*` secrets, the `deploy-hub` job in the release workflow deploys the tag ([cli-downloads.md](cli-downloads.md#publishing-a-release)). To deploy by hand from a machine with SSH access to the server:
 
 ```sh
 scripts/deploy-hub.sh <ssh-host> [tag]      # tag defaults to v<package.json version>
 ```
 
-It pushes the tag to `/opt/agenthub` over SSH, checks it out, pulls the release's image (`AGENTHUB_VERSION` picks the tag), runs `docker compose up -d --no-build` and waits for the hub's healthcheck. If the pull fails (the image package is still private, as it is after the first release until its owner makes it public; see [cli-downloads.md](cli-downloads.md#publishing-a-release)), the script says so and builds the image from the checked-out tag instead, which takes a few minutes. The server needs no GitHub access for this. If someone edited a tracked file on the server and the release changes that file too, the checkout stops rather than overwrite it, so keep local settings in `.env` and `site/`, which git ignores. The SSH user needs write access to `/opt/agenthub` and to Docker.
+It pushes the tag to `/opt/agenthub` over SSH, checks it out, tries to pull the release's image (`AGENTHUB_VERSION` picks the tag), runs `docker compose up -d --no-build` and waits for the hub's healthcheck. The image is private ([cli-downloads.md](cli-downloads.md#the-docker-image)), so unless the server is logged in to ghcr.io the pull fails; the script says so and builds the image from the checked-out tag instead, which takes a few minutes. The server needs no GitHub access for this. If someone edited a tracked file on the server and the release changes that file too, the checkout stops rather than overwrite it, so keep local settings in `.env` and `site/`, which git ignores. The SSH user needs write access to `/opt/agenthub` and to Docker.
 
 Without the script, on the server:
 
 ```sh
-cd /opt/agenthub && git fetch --tags && git checkout --detach v<version> && cd deploy/server && AGENTHUB_VERSION=<version> docker compose pull hub && AGENTHUB_VERSION=<version> docker compose up -d --no-build
+cd /opt/agenthub && git fetch --tags && git checkout --detach v<version> && cd deploy/server && AGENTHUB_VERSION=<version> docker compose build hub && AGENTHUB_VERSION=<version> docker compose up -d --no-build
 ```
 
-If `docker compose pull hub` is refused (the package is still private), run `docker compose build hub` instead. To build the release from source anyway, leave out the pull and run `docker compose up -d --build` (`docker compose build hub` then `up -d` does the same).
+A server logged in to ghcr.io, with a token that can read the package, can run `docker compose pull hub` in place of the build.
 
 `AGENTHUB_VERSION` also works from `.env`: put `AGENTHUB_VERSION=<version>` there to pin the image tag for a plain `docker compose up -d`; without it, compose uses `:latest`.
 

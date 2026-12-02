@@ -12,14 +12,14 @@ describe("release notes", () => {
     expect(() => changelogEntry(CHANGELOG, "v9.9.9")).toThrow('no "## 9.9.9" entry');
   });
 
-  it("list every binary, npm package, the plugins and the image at that version", () => {
+  it("list every binary, npm package and the plugins at that version, but not the private image", () => {
     const notes: string = releaseNotes(CHANGELOG, "v1.2.3");
     expect(notes.startsWith("Summary.")).toBe(true);
     for (const [, file] of BINARIES as Array<[string, string]>) expect(notes).toContain(`releases/download/v1.2.3/${file}`);
     expect(notes).toContain("releases/download/v1.2.3/SHA256SUMS");
     for (const p of NPM_PACKAGES as string[]) expect(notes).toContain(`https://www.npmjs.com/package/${p}/v/1.2.3`);
     expect(notes).toContain("division-software/agenthub-plugins/tree/v1.2.3");
-    expect(notes).toContain("ghcr.io/division-software/theagenthub:1.2.3");
+    expect(notes).not.toContain("ghcr.io");
     expect(notes).not.toContain("- old");
   });
 

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // The GitHub release's notes for a version: its CHANGELOG.md entry, then everything the release publishes
-// (binaries, npm packages, plugins, the Docker image), so one page says where each part of it is.
+// (binaries, npm packages, plugins), so one page says where each part of it is. The hub's Docker image is private,
+// so it isn't listed: self-hosters build it from the tag.
 //
 //   node scripts/release-notes.mjs v0.5.7 > notes.md
 import { readFileSync } from "node:fs";
 
 const REPO = "division-software/theagenthub";
 const PLUGINS_REPO = "division-software/agenthub-plugins";
-const IMAGE = "ghcr.io/division-software/theagenthub";
 export const NPM_PACKAGES = ["@theagenthub/cli", "@theagenthub/opencode", "@theagenthub/pi"];
 export const BINARIES = [
   ["macOS (Apple silicon)", "agenthub-darwin-arm64"],
@@ -57,7 +57,7 @@ export function releaseNotes(changelog, version) {
     "",
     `**Plugins** for Claude Code, Codex, Copilot (CLI and VS Code) and Amp: [\`${PLUGINS_REPO}@${tag}\`](https://github.com/${PLUGINS_REPO}/tree/${tag}). OpenCode and pi use the npm packages above.`,
     "",
-    `**The hub's Docker image**, for linux/amd64 and linux/arm64: \`${IMAGE}:${v}\` (also \`:latest\`). The hosted hub at https://hub.theagenthub.app runs this release.`,
+    `**The hub**: to run your own, build its image from this tag ([deploy.md](https://github.com/${REPO}/blob/${tag}/docs/deploy.md)). The hosted hub at https://hub.theagenthub.app runs this release.`,
     "",
     "Setup and upgrade steps are in the [wiki](https://wiki.theagenthub.app).",
     "",

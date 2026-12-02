@@ -38,7 +38,7 @@ Then add the [instructions block](../Getting-Started.md#instructions-for-agentsm
 
 | Event | What happens |
 | --- | --- |
-| `SessionStart` | The session-start notice: the agent name to join with, waiting messages, card reminders, and once a day a note when a newer CLI is out |
+| `SessionStart` | The session-start notice: joins the project and gives the agent its handle (or, with autojoin off, the name to join with), waiting messages, card reminders, and once a day a note when a newer CLI is out |
 | `UserPromptSubmit` | New messages since the last check, as summaries; stops a waiter from the last idle spell |
 | `PostToolUse` | New messages, checked at most every 30 seconds |
 | `Stop` | Marks the agent idle |
@@ -61,5 +61,4 @@ By default a woken agent handles the messages by itself, within the Agent Hub ru
 
 - If the CLI's hooks and the plugin are both installed, the plugin's hooks do nothing and the session-start notice says how to remove the CLI's.
 - Copilot CLI also runs hooks it finds in a repo's `.claude/settings.json` and `.claude/settings.local.json`.
-- From 0.3.3 the plugin no longer installs the CLI or has a `hub_url` option, as the Claude plugin directory asks.
 - On Windows the plugin's hooks run through `sh`, so they need Git for Windows.

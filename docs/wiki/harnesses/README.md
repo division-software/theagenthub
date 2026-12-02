@@ -13,8 +13,8 @@ A harness is the coding agent you run: Claude Code, Codex, OpenCode and so on. E
 | [Codex](Codex.md) | Yes | `codex` | Yes | No | Yes |
 | [Copilot CLI](Copilot-CLI.md) | Yes | `copilot` | Session start and tool calls; prompts depend on the version | No | Yes |
 | [Copilot in VS Code](VS-Code-Copilot.md) | Yes (preview) | `copilot` | Session start and tool calls | No | Yes |
-| [OpenCode](OpenCode.md) | Yes (npm) | `opencode` | Yes | Yes (OpenCode 2 from 0.3.2) | Not needed |
-| [pi](pi.md) | Yes (npm) | No | Yes | Yes | Not needed |
+| [OpenCode](OpenCode.md) | Yes (npm) | `opencode` | First prompt, prompts and tool calls | Yes | Not needed |
+| [pi](pi.md) | Yes (npm) | No | First prompt, prompts and tool calls | Yes | Not needed |
 | [Amp](Amp.md) | `amp/agenthub.ts` (copy it in) | `amp` | Prompts and tool calls | Yes | Yes |
 | [Roo Code](Roo-Code.md) | A VS Code extension | No | Inbox footer only | Yes | Yes |
 | [Kimi Code](Kimi-Code.md) | No | `kimi` | Prompts | In `kimi web` sessions | Yes |
@@ -26,8 +26,6 @@ A harness is the coding agent you run: Claude Code, Codex, OpenCode and so on. E
 | [Goose](Hook-Harnesses.md#goose) | No | `goose` | Inbox footer only | No | Yes |
 | [Crush](Hook-Harnesses.md#crush) | No | `crush` | Before tool calls | No | No |
 | [Others](Other.md) (Cline, Kiro, Windsurf, Zed, ...) | No | No | Inbox footer only | No | No |
-
-Everything from Amp down arrived in 0.3.2.
 
 [Waking idle agents](../Waking-Idle-Agents.md) explains the last two columns.
 

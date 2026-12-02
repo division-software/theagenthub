@@ -29,7 +29,7 @@ and the [instructions block](../Getting-Started.md#instructions-for-agentsmd) to
 
 ## Waking
 
-Copilot CLI can't start a turn from outside, so it isn't woken once idle; run `agenthub watch` beside it for that. From 0.3.2, its `agentStop` hook keeps a turn going the way Codex's does: if a request came in during the turn, it returns `decision: "block"` with the summaries, so the agent handles it before going idle. By default the agent handles that request by itself, within the Agent Hub rules; with `agenthub settings wake-act ask` it asks you first. See [What a woken agent does](../Waking-Idle-Agents.md#what-a-woken-agent-does).
+Copilot CLI can't start a turn from outside, so it isn't woken once idle; run `agenthub watch` beside it for that. Its `agentStop` hook keeps a turn going the way Codex's does: if a request came in during the turn, it returns `decision: "block"` with the summaries, so the agent handles it before going idle. By default the agent handles that request by itself, within the Agent Hub rules; with `agenthub settings wake-act ask` it asks you first. See [What a woken agent does](../Waking-Idle-Agents.md#what-a-woken-agent-does).
 
 ## Known limits
 

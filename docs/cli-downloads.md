@@ -53,7 +53,7 @@ The tag starts [`release.yml`](../.github/workflows/release.yml). Its jobs run o
 | `build`, `darwin`, `release` | The Linux and Windows binaries, the macOS ones (built on a GitHub macOS runner, since they need `codesign`) and `SHA256SUMS`, as the GitHub release for the tag. It stops if a binary is missing, and nothing below runs. | nothing |
 | `npm` | `@theagenthub/cli`, `@theagenthub/opencode` and `@theagenthub/pi` | npm trusted publishing (below) |
 | `plugin-repo` | The public plugin repo, [division-software/agenthub-plugins](https://github.com/division-software/agenthub-plugins) | the `PLUGINS_DEPLOY_KEY` secret ([plugins.md](plugins.md#releasing)) |
-| `image` | The hub's Docker image, `ghcr.io/division-software/theagenthub:<version>` and `:latest`, for `linux/amd64` and `linux/arm64` (the job's own token, no secret) | `release` |
+| `image` | The hub's Docker image, `ghcr.io/division-software/theagenthub:<version>` and `:latest`, for `linux/amd64` and `linux/arm64`. It's private: the operator's own hub can pull it, and self-hosters build from source (the job's own token, no secret) | `release` |
 | `publish-get` | The binaries, `SHA256SUMS`, `LICENSE` and the plugin marketplace on get.theagenthub.app | the `VPS_SSH_*` settings (below) |
 | `deploy-hub` | Updates the hub server to the tag: pulls the `image` job's image and restarts ([deploy-server.md](deploy-server.md#updating)), so it waits for `image` too | the `VPS_SSH_*` settings (below) |
 
@@ -68,9 +68,9 @@ Every workflow runs on GitHub-hosted runners, which are free for this public rep
 
 SSH keys stay in the job's temp directory ([`ci/ssh-key.sh`](../ci/ssh-key.sh)), and git gets its name and email from the environment. The binaries pass between jobs through the Actions cache, not as artifacts, since the org's artifact storage is shared and fills up.
 
-### The Docker image (one time)
+### The Docker image
 
-The `image` job pushes to GitHub's container registry, where a new package starts out private. After the first release, make it public so servers can pull without logging in: in the organization's **Packages** settings, open the `theagenthub` package, link it to the `theagenthub` repository (**Connect repository**) and change its visibility to **Public**. Until you do, `scripts/deploy-hub.sh` can't pull the image, so it falls back to building it from the checked-out tag on the server (slower, but it works). The job needs nothing else: it signs in with the workflow's token, which has `packages: write` for that job only.
+The `image` job pushes to GitHub's container registry, where the package stays private: the docs tell self-hosters to build the image from source, and the release notes don't list it. `scripts/deploy-hub.sh` tries to pull it and, on a server that isn't logged in to ghcr.io, builds it from the checked-out tag instead (slower, but it works). To have the hub server pull it, run `docker login ghcr.io` there with a token that has `read:packages`. To publish it after all, the organization has to allow public packages (**Settings**, then **Packages**) before the package's visibility can be changed; then update the deploy docs and `scripts/release-notes.mjs`. The job needs nothing else: it signs in with the workflow's token, which has `packages: write` for that job only.
 
 ### Settings for the release workflow (one time)
 

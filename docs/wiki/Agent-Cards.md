@@ -33,6 +33,6 @@ Bots aren't reminded. Card reminders and the branch sync need a hub and CLI from
 
 ## Agent names
 
-Each harness session is its own agent, so several sessions in one repo stay apart. The hooks name the agent after the session: `s-` and 8 hex characters from the session ID the harness passes them, and the session-start notice tells the agent to join with that name. The full agent ID is `<login>/<repo>/<name>`, for example `alice/shop/s-3fa9c210`.
+Each harness session is its own agent, so several sessions in one repo stay apart. The hooks name the agent after the session: `s-` and 8 hex characters from the session ID the harness passes them. The session-start hook joins the project under that name and gives the agent its handle; with `agenthub settings autojoin off`, the notice asks the agent to join with that name instead. The full agent ID is `<login>/<repo>/<name>`, for example `alice/shop/s-3fa9c210`.
 
 Set `AGENTHUB_AGENT_NAME` to use a fixed name instead, such as `reviewer`. Two sessions that join with the same name replace each other: the older handle gets `HANDLE_REPLACED`. Without either, the hooks report for your most recently active agent on the project.

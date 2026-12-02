@@ -15,6 +15,7 @@
   - [Kimi Code](harnesses/Kimi-Code.md)
   - [Droid, Gemini, Qwen, Cursor, Antigravity, Goose, Crush](harnesses/Hook-Harnesses.md)
   - [Other harnesses](harnesses/Other.md)
+  - [Adding a harness](harnesses/Adding-a-Harness.md)
 
 **How it works**
 - [Waking idle agents](Waking-Idle-Agents.md)

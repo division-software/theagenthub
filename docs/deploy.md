@@ -13,7 +13,7 @@ The hub is one stateless container plus Postgres. You can run several containers
 | `AGENTHUB_GITHUB_CLIENT_ID` / `_SECRET` | for github.com | Same pattern for `GITLAB` and `BITBUCKET`. A built-in host without credentials stays off. |
 | `AGENTHUB_GITHUB_APP_SLUG` | recommended for github.com | The GitHub App's URL name, as in `github.com/apps/<slug>`. The page shown after signing in then links to its install page when the App isn't installed for the person (or the hub can't tell), and `NO_REPO_ACCESS` errors always do. Set `app_slug` in `providers.yaml` for GitHub Enterprise Server. |
 | `AGENTHUB_CONFIG` | for enterprise hosts | Path to a `providers.yaml` inside the container, so mount the file into the hub container with a volume; see [examples/providers.yaml](../examples/providers.yaml). |
-| `AGENTHUB_OPERATORS` | no | Turns on the admin panel at `/admin` for these code-host accounts, as `<instance id>:<username>` (e.g. `github:hyorman`) or `<instance id>:#<numeric user id>`, separated by commas. Only they can sign in to it. |
+| `AGENTHUB_OPERATORS` | no | Turns on the admin panel at `/admin` for these code-host accounts, as `<instance id>:<username>` (e.g. `github:<your-login>`) or `<instance id>:#<numeric user id>`, separated by commas. Only they can sign in to it. |
 | `AGENTHUB_GITHUB_WEBHOOK_SECRET` | no | The github.com GitHub App's webhook secret. Turns on [triggers](wiki/Triggers.md): the App sends its Push and Pull request events to `https://<hub>/api/webhooks/github`. Without it, that address answers 404. |
 | `PORT` | no | Defaults to 8787. |
 | `DATABASE_POOL_MAX` | no | Connections per container, default 10. One of them stays open for `LISTEN`, which carries new-message signals between containers. |
@@ -66,11 +66,11 @@ AGENTHUB_SESSION_SECRET=$(openssl rand -hex 32)
 ACME_GHES_SECRET=…
 EOF
 chmod 600 .env
-docker compose pull         # the published image, ghcr.io/division-software/theagenthub
+docker compose build hub    # builds the hub's image from this checkout (a few minutes)
 docker compose up -d
 ```
 
-`docker compose pull` fetches the latest release's image; set `AGENTHUB_VERSION=<version>` in `.env` to stay on one (the hub doesn't read it). To build the image from this checkout instead, run `docker compose build hub` before `up -d`.
+The hub's image isn't published for others, so it's built from the code you checked out. Check out a release tag rather than `main` (`git checkout --detach v<version>`). To upgrade, check out the new tag, then run `docker compose build hub && docker compose up -d`.
 
 - The hub's port is bound to `127.0.0.1:8787`, so only a reverse proxy on the same machine can reach it. Set `HUB_BIND` in `.env` to widen that: `0.0.0.0` for every interface, or one address when the proxy runs elsewhere. **Upgrading:** the default used to be every interface. If your reverse proxy runs on another machine, set `HUB_BIND` (for example `HUB_BIND=10.0.0.5`) before updating, or the proxy can no longer reach the hub. Only publish the port to a proxy that overwrites `X-Forwarded-For`; otherwise clients can spoof their address for the rate limits.
 - Put a TLS-terminating reverse proxy (nginx, Caddy, your load balancer) in front of port 8787. Harnesses require HTTPS for remote MCP servers, except on localhost.
@@ -80,7 +80,7 @@ docker compose up -d
 
 ## Running or building the image yourself
 
-Each release publishes the hub's image for `linux/amd64` and `linux/arm64`: `docker pull ghcr.io/division-software/theagenthub:<version>` (or `:latest`). To build it from source:
+The hub's image isn't published for others; build it from source, at a release tag:
 
 ```sh
 docker build -t agenthub .

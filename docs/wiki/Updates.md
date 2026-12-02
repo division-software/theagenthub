@@ -13,11 +13,9 @@ agenthub status                    # the version you have, and whether a newer o
 
 `agenthub update` downloads the release from get.theagenthub.app, checks it against the `SHA256SUMS` published on the release's GitHub page (a second place, so one compromised server can't vouch for its own binary), checks that it runs, then replaces itself. If GitHub can't be reached, the update stops with a message instead of installing without that check; try again later. With `AGENTHUB_DOWNLOAD_URL` set to your own server, the checksums come from that server. The URL must be `https://` (`http://` only for localhost).
 
-A CLI installed with npm can't replace itself. Update it the way you installed it: `npm install -g @theagenthub/cli`.
-
 ### The "newer version" notice
 
-Once a day the session-start hook checks for a newer release and, if there is one, adds a line telling the agent to mention `agenthub update` to you. The answer is cached for a day, so it costs nothing on most sessions. `AGENTHUB_NO_UPDATE_CHECK=1` turns it off.
+When auto-update is off, or the CLI came from npm, the session-start hook checks once a day for a newer release and, if there is one, adds a line telling the agent to mention `agenthub update` to you. The answer is cached for a day, so it costs nothing on most sessions. `AGENTHUB_NO_UPDATE_CHECK=1` turns it off.
 
 ### Updating automatically
 

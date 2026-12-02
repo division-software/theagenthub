@@ -460,7 +460,7 @@ examples:
 
 | Path | What's in it |
 | --- | --- |
-| `~/.config/agenthub/config.json` | The hub, and the `wake`, `wake_projects`, `wake_act`, `wake_act_projects`, `autojoin`, `autojoin_projects`, `directives`, `directives_projects` and `launch` settings (`launch.allow_folders`, which lets your orchestrator start sessions in a folder, is set with `agenthub settings folder-sessions on|off`; the other `launch` keys are edited in the file) |
+| `~/.config/agenthub/config.json` | The hub, and the `wake`, `wake_projects`, `wake_act`, `wake_act_projects`, `autojoin`, `autojoin_projects`, `directives`, `directives_projects`, `auto_update` and `launch` settings (`launch.allow_folders`, which lets your orchestrator start sessions in a folder, is set with `agenthub settings folder-sessions on|off`; the other `launch` keys are edited in the file) |
 | OS keychain, or `~/.config/agenthub` (0600) | The sign-in token |
 | `~/.local/bin/agenthub` | The CLI, from the installer |
 | `~/.config/agenthub/cache/keepalive-*.json` | Which `agenthub keepalive` runs for each session; deleting one stops it |

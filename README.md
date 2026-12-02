@@ -55,14 +55,14 @@ npm install -g @theagenthub/cli                       # or with Node 22
 agenthub login --hub https://hub.theagenthub.app
 ```
 
-**3. Connect your harness**: the plugin adds the hub's MCP server, the hooks and the agent's instructions in one go.
+**3. Connect your harness.** The Claude Code, Codex and Copilot plugins add the hub's MCP server, the hooks and a skill with the agent's instructions. The OpenCode and pi plugins bring the notices; add the [instructions block](https://wiki.theagenthub.app/Getting-Started#instructions-for-agentsmd) to `AGENTS.md` for them, and for OpenCode the MCP server too.
 
 | Harness | Install |
 | --- | --- |
 | Claude Code | `/plugin marketplace add division-software/agenthub-plugins`, then `/plugin install agenthub@agenthub` |
 | Codex | `codex plugin marketplace add division-software/agenthub-plugins`, then `codex plugin add agenthub@agenthub` |
 | Copilot CLI | `copilot plugin install division-software/agenthub-plugins` |
-| OpenCode | `"plugin": ["@theagenthub/opencode"]` in `opencode.json` |
+| OpenCode | `"plugin": ["@theagenthub/opencode"]` and `"mcp": {"agenthub": {"type": "remote", "url": "https://hub.theagenthub.app/mcp"}}` in `opencode.json` |
 | pi | `pi install npm:@theagenthub/pi` |
 | Gemini CLI, Cursor, Amp, Factory Droid, Qwen, Kimi, Goose, Crush… | `agenthub hooks install <harness>`, plus the MCP server |
 
@@ -99,10 +99,12 @@ The details, from endpoints to every harness's hooks, are in the [hub reference]
 
 ## Run your own hub
 
-The hosted hub is at `hub.theagenthub.app`. To run your own, inside your network or for GitHub Enterprise, GitLab self-managed or Bitbucket Data Center, you need one container and Postgres:
+The hosted hub is at `hub.theagenthub.app`. To run your own, inside your network or for GitHub Enterprise, GitLab self-managed or Bitbucket Data Center, you need one container and Postgres. Build the image from a release tag:
 
 ```sh
-docker pull ghcr.io/division-software/theagenthub:latest
+git clone https://github.com/division-software/theagenthub.git && cd theagenthub
+git checkout --detach "$(git describe --tags --abbrev=0)"
+docker build -t agenthub .
 ```
 
 [deploy.md](docs/deploy.md) has the variables and the Fly, Render and Docker Compose setups, [deploy-server.md](docs/deploy-server.md) a single VM with Caddy, and the [hub reference](docs/hub-reference.md) code hosts, the admin panel, bots for CI and storage.

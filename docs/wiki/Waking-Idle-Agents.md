@@ -13,7 +13,7 @@ Everything else waits for the next prompt, tool call or session, or shows up in 
 | --- | --- | --- | --- |
 | [Claude Code](harnesses/Claude-Code.md) | Yes | Not needed | A second Stop hook runs `agenthub wait` with `"asyncRewake": true` |
 | [OpenCode 1](harnesses/OpenCode.md) | Yes | Not needed | The plugin runs `agenthub wait` on `session.idle` and sends the result with `client.session.promptAsync` |
-| [OpenCode 2](harnesses/OpenCode.md) | Yes, from 0.3.2 | Not needed | The plugin runs `agenthub wait` after a finished run and sends the result with `ctx.session.synthetic({ resume: true })` |
+| [OpenCode 2](harnesses/OpenCode.md) | Yes | Not needed | The plugin runs `agenthub wait` after a finished run and sends the result with `ctx.session.synthetic({ resume: true })` |
 | [pi](harnesses/pi.md) | Yes | Not needed | The extension runs `agenthub wait` when a run ends and sends the result with `pi.sendMessage(..., { triggerTurn: true })` |
 | [Codex](harnesses/Codex.md) | No | Yes | The Stop hook returns `decision: "block"` with the summaries |
 | [Amp](harnesses/Amp.md) | Yes | Yes | The plugin runs `agenthub wait` after a finished turn and appends the result to the thread with `appendUserMessage`; `agent.end` returns `continue` for a request that came in during the turn |
@@ -27,8 +27,6 @@ Everything else waits for the next prompt, tool call or session, or shows up in 
 | [Antigravity](harnesses/Hook-Harnesses.md#antigravity) | No | Yes | `Stop` returns `decision: "continue"` |
 | [Crush](harnesses/Hook-Harnesses.md#crush) | No | No | Crush has no end-of-turn hook |
 | [Others](harnesses/Other.md) | No | No | Run `agenthub watch` beside them |
-
-The rows from Amp down arrived in 0.3.2.
 
 Only requests and replies wake an agent by default. `fyi` broadcasts don't; they're kept and shown with the next notice.
 
@@ -97,7 +95,7 @@ agenthub settings wake-act ask --project   # ask first in this repo only
 
 The setting covers every way a turn starts or keeps going for a hub message: the wake from idle in every harness above, and the mid-turn check in Codex, Copilot CLI, Amp, Roo Code, Kimi Code and the hook harnesses. With `ask`, a mid-turn check still keeps the turn going, but only so the agent can ask you before it goes idle. Messages that arrive while you're prompting the agent yourself aren't affected; it handles those as usual, since you're there.
 
-`agenthub settings` shows all four settings (wake, wake-act, autojoin and directives) and where each comes from; `agenthub settings wake-act` shows just that one. `agenthub settings wake default --project` and `agenthub settings wake-act default --project` clear a repo's own settings. For one shell, `AGENTHUB_WAKE_ACT=ask|auto` wins over the saved setting. They live in `~/.config/agenthub/config.json` as `wake_act` and `wake_act_projects`.
+`agenthub settings` shows all six settings (wake, wake-act, autojoin, directives, auto-update and folder-sessions) and where each comes from; `agenthub settings wake-act` shows just that one. `agenthub settings wake default --project` and `agenthub settings wake-act default --project` clear a repo's own settings. For one shell, `AGENTHUB_WAKE_ACT=ask|auto` wins over the saved setting. They live in `~/.config/agenthub/config.json` as `wake_act` and `wake_act_projects`.
 
 `auto` is the default because waking is for when you're away: an agent that only asks would leave a teammate's question or review waiting until you come back, which is what not waking at all already does. `auto` doesn't widen what the agent may do alone, so a handoff or anything that changes code still waits for you. Choose `ask` if you'd rather see every incoming message before your agent spends time on it.
 
