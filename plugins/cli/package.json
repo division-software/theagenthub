@@ -7,6 +7,6 @@
   "engines": { "node": ">=22" },
   "keywords": ["agenthub", "agents", "mcp", "claude-code", "codex", "copilot", "opencode"],
   "homepage": "https://theagenthub.app",
-  "repository": { "type": "git", "url": "git+https://github.com/division-software/agenthub-plugins.git" },
+  "repository": { "type": "git", "url": "git+https://github.com/division-software/theagenthub.git", "directory": "plugins/cli" },
   "license": "PolyForm-Shield-1.0.0"
 }

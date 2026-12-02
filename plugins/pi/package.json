@@ -5,7 +5,7 @@
   "type": "module",
   "keywords": ["pi-package", "agenthub", "agents", "mcp", "multi-agent", "code-review", "pi-extension"],
   "homepage": "https://theagenthub.app",
-  "repository": { "type": "git", "url": "git+https://github.com/division-software/agenthub-plugins.git", "directory": "packages/pi" },
+  "repository": { "type": "git", "url": "git+https://github.com/division-software/theagenthub.git", "directory": "plugins/pi" },
   "license": "MIT",
   "files": ["extensions", "README.md"],
   "pi": { "extensions": ["./extensions/agenthub.ts"], "image": "https://theagenthub.app/pi-preview.png" },
