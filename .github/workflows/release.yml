@@ -8,10 +8,11 @@ name: release
 # - npm: @theagenthub/cli, @theagenthub/opencode and @theagenthub/pi, with npm's trusted publishing.
 # - plugin-repo: the public plugin repo, with the PLUGINS_DEPLOY_KEY secret (docs/plugins.md).
 # - image: the hub's Docker image on ghcr.io/division-software/theagenthub, for amd64 and arm64.
-# - publish-get, deploy-hub: with the VPS_SSH_HOST and VPS_SSH_KNOWN_HOSTS variables and the VPS_SSH_KEY
-#   secret, the binaries go to get.theagenthub.app and the hub server is updated to the tag
-#   (docs/deploy-server.md). Without them both are skipped.
-# The secrets (PLUGINS_DEPLOY_KEY, VPS_SSH_KEY) live in the `release` environment, which only
+# - publish-get, deploy-hub: with the VPS_SSH_HOST, VPS_SSH_KNOWN_HOSTS and VPS_SSH_KEY secrets, the
+#   binaries go to get.theagenthub.app and the hub server is updated to the tag (docs/deploy-server.md).
+#   Without them both do nothing. The server's login and address are secrets, not variables, so this
+#   public repo's logs show them masked.
+# The secrets (PLUGINS_DEPLOY_KEY and the VPS_SSH_* ones) live in the `release` environment, which only
 # v* tags may use; the jobs that need them name it. SSH keys live in $RUNNER_TEMP for one job
 # (ci/ssh-key.sh).
 # The binaries go from job to job through the Actions cache, keyed by the run, not as artifacts:
@@ -159,11 +160,13 @@ jobs:
   publish-get:
     # The public downloads behind `curl -fsSL https://get.theagenthub.app | sh`.
     needs: release
-    if: startsWith(github.ref, 'refs/tags/v') && vars.VPS_SSH_HOST != ''
+    if: startsWith(github.ref, 'refs/tags/v')
     environment: release
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+      # A job's `if` can't read secrets, so the steps check this instead. Only whether it's set, never the value.
+      HAS_VPS: ${{ secrets.VPS_SSH_HOST != '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -172,15 +175,19 @@ jobs:
       - run: npm ci
       - run: node scripts/build-plugins.mjs
       - name: The release's binaries and license
+        if: env.HAS_VPS == 'true'
         run: gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern 'agenthub-*' --pattern LICENSE --dir dist-bin --clobber
       - name: SSH key
+        if: env.HAS_VPS == 'true'
         env:
           SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          SSH_KNOWN_HOSTS: ${{ vars.VPS_SSH_KNOWN_HOSTS }}
+          SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
         run: ci/ssh-key.sh
       - name: Publish
+        if: env.HAS_VPS == 'true'
         env:
-          VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST }}
+          VPS_SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
         run: scripts/publish-cli.sh "$VPS_SSH_HOST" dist-bin
       - name: Remove the key
         if: always()
@@ -222,24 +229,29 @@ jobs:
     # Updates the hub server to the tag: scripts/deploy-hub.sh pushes it over SSH, checks it out,
     # pulls the image and restarts the containers, then waits for the hub's healthcheck.
     needs: [release, image]
-    if: startsWith(github.ref, 'refs/tags/v') && vars.VPS_SSH_HOST != ''
+    if: startsWith(github.ref, 'refs/tags/v')
     environment: release
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-hub
       cancel-in-progress: false
+    env:
+      HAS_VPS: ${{ secrets.VPS_SSH_HOST != '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0   # the server's checkout may be several releases behind
       - name: SSH key
+        if: env.HAS_VPS == 'true'
         env:
           SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          SSH_KNOWN_HOSTS: ${{ vars.VPS_SSH_KNOWN_HOSTS }}
+          SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
         run: ci/ssh-key.sh
       - name: Deploy
+        if: env.HAS_VPS == 'true'
         env:
-          VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST }}
+          VPS_SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
         run: scripts/deploy-hub.sh "$VPS_SSH_HOST" "$GITHUB_REF_NAME"
       - name: Remove the key
         if: always()
