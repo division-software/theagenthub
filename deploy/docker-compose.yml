@@ -2,7 +2,7 @@
 # Put the secrets in deploy/.env (see docs/deploy.md), then: docker compose -f deploy/docker-compose.yml up -d
 # The hub listens on 127.0.0.1:8787 only. HUB_BIND (in .env or the environment) widens that: 0.0.0.0 for
 # every interface, or one address, when the reverse proxy runs on another machine.
-# Pulls the published image; `docker compose build hub` builds from source instead.
+# Builds the hub's image from this checkout: `docker compose build hub` (`up -d` also builds it the first time).
 services:
   db:
     image: postgres:16
@@ -19,7 +19,6 @@ services:
       retries: 10
 
   hub:
-    image: ghcr.io/division-software/theagenthub:${AGENTHUB_VERSION:-latest}
     build: ..
     restart: unless-stopped
     depends_on:

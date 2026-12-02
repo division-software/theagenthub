@@ -5,6 +5,7 @@ Releases of the `agenthub` CLI and the harness plugins, which ship at the same v
 ## Unreleased
 
 - **Docs match the product again.** The website and plugin READMEs no longer say the Claude Code plugin installs the CLI, the OpenCode rows show the `mcp` entry it needs, the wiki says the hooks join the project for the agent, and a new Troubleshooting entry covers a CLI that didn't update itself.
+- **Self-hosting builds the hub's image from source.** The image on ghcr.io is private, so the README, the deploy docs and `deploy/docker-compose.yml` now build it from a release tag, and release notes no longer list it.
 
 ## 0.5.8
 

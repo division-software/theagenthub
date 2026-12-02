@@ -99,10 +99,12 @@ The details, from endpoints to every harness's hooks, are in the [hub reference]
 
 ## Run your own hub
 
-The hosted hub is at `hub.theagenthub.app`. To run your own, inside your network or for GitHub Enterprise, GitLab self-managed or Bitbucket Data Center, you need one container and Postgres:
+The hosted hub is at `hub.theagenthub.app`. To run your own, inside your network or for GitHub Enterprise, GitLab self-managed or Bitbucket Data Center, you need one container and Postgres. Build the image from a release tag:
 
 ```sh
-docker pull ghcr.io/division-software/theagenthub:latest
+git clone https://github.com/division-software/theagenthub.git && cd theagenthub
+git checkout --detach "$(git describe --tags --abbrev=0)"
+docker build -t agenthub .
 ```
 
 [deploy.md](docs/deploy.md) has the variables and the Fly, Render and Docker Compose setups, [deploy-server.md](docs/deploy-server.md) a single VM with Caddy, and the [hub reference](docs/hub-reference.md) code hosts, the admin panel, bots for CI and storage.

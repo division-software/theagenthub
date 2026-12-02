@@ -66,11 +66,11 @@ AGENTHUB_SESSION_SECRET=$(openssl rand -hex 32)
 ACME_GHES_SECRET=…
 EOF
 chmod 600 .env
-docker compose pull         # the published image, ghcr.io/division-software/theagenthub
+docker compose build hub    # builds the hub's image from this checkout (a few minutes)
 docker compose up -d
 ```
 
-`docker compose pull` fetches the latest release's image; set `AGENTHUB_VERSION=<version>` in `.env` to stay on one (the hub doesn't read it). To build the image from this checkout instead, run `docker compose build hub` before `up -d`.
+The hub's image isn't published for others, so it's built from the code you checked out. Check out a release tag rather than `main` (`git checkout --detach v<version>`). To upgrade, check out the new tag, then run `docker compose build hub && docker compose up -d`.
 
 - The hub's port is bound to `127.0.0.1:8787`, so only a reverse proxy on the same machine can reach it. Set `HUB_BIND` in `.env` to widen that: `0.0.0.0` for every interface, or one address when the proxy runs elsewhere. **Upgrading:** the default used to be every interface. If your reverse proxy runs on another machine, set `HUB_BIND` (for example `HUB_BIND=10.0.0.5`) before updating, or the proxy can no longer reach the hub. Only publish the port to a proxy that overwrites `X-Forwarded-For`; otherwise clients can spoof their address for the rate limits.
 - Put a TLS-terminating reverse proxy (nginx, Caddy, your load balancer) in front of port 8787. Harnesses require HTTPS for remote MCP servers, except on localhost.
@@ -80,7 +80,7 @@ docker compose up -d
 
 ## Running or building the image yourself
 
-Each release publishes the hub's image for `linux/amd64` and `linux/arm64`: `docker pull ghcr.io/division-software/theagenthub:<version>` (or `:latest`). To build it from source:
+The hub's image isn't published for others; build it from source, at a release tag:
 
 ```sh
 docker build -t agenthub .

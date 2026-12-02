@@ -1,8 +1,7 @@
 # One public server (Hetzner, DigitalOcean, ...): the hub, Postgres, and Caddy for HTTPS.
 # Setup: docs/deploy-server.md. Secrets go in deploy/server/.env, then:
-#   cd deploy/server && docker compose pull && docker compose up -d
-# That pulls the hub's published image. To build it from this checkout instead: docker compose build hub
-# (then `docker compose up -d`).
+#   cd deploy/server && docker compose build hub && docker compose up -d
+# That builds the hub's image from this checkout; check out a release tag first.
 services:
   db:
     image: postgres:16
@@ -19,8 +18,9 @@ services:
       retries: 10
 
   hub:
-    # The release's image; AGENTHUB_VERSION (set by scripts/deploy-hub.sh) picks the tag.
-    # `docker compose build hub` builds it from this checkout instead.
+    # Built from this checkout with `docker compose build hub`. The release's image on ghcr.io has the same name,
+    # but it's private: only a server logged in to ghcr.io can pull it. AGENTHUB_VERSION (set by
+    # scripts/deploy-hub.sh) picks the tag.
     image: ghcr.io/division-software/theagenthub:${AGENTHUB_VERSION:-latest}
     build: ../..
     restart: unless-stopped
