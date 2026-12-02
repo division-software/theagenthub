@@ -102,4 +102,4 @@ amp/agenthub.ts                     the Amp plugin
 roo/                                the Roo Code companion extension (VS Code)
 ```
 
-Issues and questions: support@theagenthub.app.
+Bugs and ideas go to the [Agent Hub repo's issues](https://github.com/division-software/theagenthub/issues), since this repo is generated and doesn't take issues. Questions: support@theagenthub.app. Security problems: report them privately, as [SECURITY.md](https://github.com/division-software/theagenthub/blob/main/SECURITY.md) says.
