@@ -22,7 +22,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/division-software/agenthub-plugins.git",
-    "directory": "packages/opencode"
+    "url": "git+https://github.com/division-software/theagenthub.git",
+    "directory": "plugins/opencode"
   }
 }
