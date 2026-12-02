@@ -1,4 +1,4 @@
-/* AgentHub website: light and editorial, one accent colour, real product views. Dark mode follows the system. */
+/* AgentHub website: light and editorial, one accent colour, real product views. Dark mode follows the system unless the nav's theme button picked one. */
 
 :root {
   --bg: #f7f6f2;
@@ -22,8 +22,26 @@
   color-scheme: light;
 }
 
+:root[data-theme="dark"] {
+  --bg: #111110;
+  --bg-2: #181816;
+  --surface: #1b1b19;
+  --ink: #f3f1ea;
+  --ink-2: #bdb9ae;
+  --ink-3: #85827a;
+  --line: #2a2926;
+  --line-2: #3a3935;
+  --accent: #8c80ff;
+  --accent-ink: #0f0f0e;
+  --accent-soft: #24223c;
+  --ok: #45c98a;
+  --wait: #e2a23a;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 24px 60px -24px rgba(0, 0, 0, 0.7);
+  color-scheme: dark;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #111110;
     --bg-2: #181816;
     --surface: #1b1b19;
@@ -71,6 +89,10 @@ code, pre { font-family: var(--mono); }
 .btn-ghost { border-color: var(--line-2); color: var(--ink); background: transparent; }
 .btn-ghost:hover { border-color: var(--ink); }
 .btn-sm { padding: 8px 14px; font-size: 14px; }
+.theme-toggle { display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--line-2); border-radius: 10px; background: transparent; color: var(--ink-2); cursor: pointer; }
+.theme-toggle:hover { color: var(--ink); border-color: var(--ink); }
+.theme-toggle svg { width: 18px; height: 18px; display: none; }
+.theme-toggle[data-mode="system"] .i-system, .theme-toggle[data-mode="light"] .i-light, .theme-toggle[data-mode="dark"] .i-dark { display: block; }
 
 /* ---------------------------------------------------------------- hero */
 
@@ -334,7 +356,7 @@ html { scroll-padding-top: 72px; }
   .cap:nth-child(2) { border-right: none; }
   .cap:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
   .selfhost { padding: 28px; }
-  .nav-inner .btn { margin-left: auto; }
+  .theme-toggle { margin-left: auto; }
 }
 @media (max-width: 520px) {
   .hero { padding-top: 44px; }

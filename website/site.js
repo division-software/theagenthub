@@ -1,8 +1,36 @@
-/* The new site's script: the agent picker in "Get started" (from agents.js) and the copy buttons. */
+/* The new site's script: the theme button, the agent picker in "Get started" (from agents.js) and the copy buttons. */
 (() => {
   "use strict";
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+  /* ---------- Theme: system, light or dark, kept in localStorage ---------- */
+  // The <head> script applies a saved choice before the page paints; this is only the button.
+  (function theme() {
+    const button = $(".theme-toggle");
+    if (!button) return;
+    const root = document.documentElement;
+    const metas = $$('meta[name="theme-color"]').map((m) => [m, m.content]);
+    const COLORS = { light: "#f7f6f2", dark: "#111110" };
+    const NEXT = { system: "light", light: "dark", dark: "system" };
+    const apply = (mode) => {
+      if (mode === "system") root.removeAttribute("data-theme");
+      else root.dataset.theme = mode;
+      for (const [m, original] of metas) m.content = mode === "system" ? original : COLORS[mode];
+      button.dataset.mode = mode;
+      button.setAttribute("aria-label", `Theme: ${mode}`);
+      button.title = `Theme: ${mode} (click for ${NEXT[mode]})`;
+    };
+    apply(root.dataset.theme || "system");
+    button.addEventListener("click", () => {
+      const mode = NEXT[button.dataset.mode] || "system";
+      try {
+        if (mode === "system") localStorage.removeItem("theme");
+        else localStorage.setItem("theme", mode);
+      } catch {}
+      apply(mode);
+    });
+  })();
 
   /* ---------- Get started: agent picker and OS switch ---------- */
   // The agents come from agents.js. Without it the page keeps its static Claude Code steps.
