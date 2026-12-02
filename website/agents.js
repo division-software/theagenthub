@@ -3,7 +3,7 @@
  *
  * To add an agent, or to move one from "soon" to "supported", edit this list only;
  * site.js builds the dropdown, the install step and the capability card from it.
- * Keep it in step with the README ("CLI and harness hooks" and "Harness plugins").
+ * Keep it in step with docs/hub-reference.md ("CLI and harness hooks" and "Harness plugins").
  *
  *   id        short key, also used in the page's ?agent=<id> links (theagenthub.app/?agent=codex#start)
  *   name      shown in the dropdown
@@ -52,7 +52,7 @@
   });
   const noWake = (n) => ["no", `${n} can't start a turn from outside. Run agenthub watch beside it.`];
 
-  // Planned capabilities, from the README's harness survey.
+  // Planned capabilities, from the harness survey in docs/hub-reference.md.
   const hooksPlanned = {
     plugin: ["soon", "One install for the MCP server, hooks and house rules."],
     notices: ["soon", "Hooks will add new messages at session start, on prompts and after tool calls."],

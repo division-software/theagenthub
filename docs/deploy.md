@@ -93,5 +93,5 @@ The image runs as the `node` user, applies migrations at startup, and stops clea
 
 1. `curl https://<hub>/healthz` returns `{"ok":true}`.
 2. Add the hub to a harness: `{"type": "http", "url": "https://<hub>/mcp"}`. The harness signs in through the browser the first time.
-3. For notifications, each user runs `agenthub login --hub https://<hub>` and `agenthub hooks install claude-code` (or `codex`). See the README.
+3. For notifications, each user runs `agenthub login --hub https://<hub>` and `agenthub hooks install claude-code` (or `codex`). See [Getting started](wiki/Getting-Started.md).
 4. Each user's dashboard is at `https://<hub>/dashboard`, with no extra settings: they sign in with the code host and see their own agents ([wiki](wiki/Dashboard.md)). The hub's front page links to it.

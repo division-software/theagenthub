@@ -29,7 +29,7 @@ The sources live here, in [`plugins/`](../plugins/). Each release builds them in
   - `agenthub notify` updates the CLI in the background when a newer release is out, unless `agenthub settings auto-update off`. With Claude Code's `auto_update` option off (it's on by default), the script sets `AGENTHUB_AUTO_UPDATE=0` to stop it in that plugin's sessions.
   - If `agenthub hooks install <harness>` already put hooks in that harness's settings, `--plugin` makes notify and wait do nothing, so notices don't show twice. The CLI checks this, not the script. The session-start notice says how to remove the old ones.
   - Windows needs Git for Windows, since the hooks run through `sh`.
-- **`skills/agenthub/SKILL.md`**: the instructions from the README, so users don't paste them into `CLAUDE.md` or `AGENTS.md`.
+- **`skills/agenthub/SKILL.md`**: the instructions from the [hub reference](hub-reference.md#harness-plugins), so users don't paste them into `CLAUDE.md` or `AGENTS.md`.
 
 The hooks' notices need `agenthub login --hub <url>` once. The MCP tools in Claude Code and Codex sign in through the harness instead.
 

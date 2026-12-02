@@ -4,7 +4,7 @@ name: release
 # - build (ubuntu-latest): the Linux and Windows `agenthub` binaries.
 # - darwin (macos-latest): the two macOS binaries, which need codesign (an ad-hoc signature). No secrets.
 # - release: refuses to go on without all five binaries; adds SHA256SUMS and LICENSE and publishes the
-#   GitHub release. Nothing below runs without it, so a release is never partial.
+#   GitHub release, with notes from the tag's CHANGELOG.md entry (scripts/release-notes.mjs). Nothing below runs without it, so a release is never partial.
 # - npm: @theagenthub/cli, @theagenthub/opencode and @theagenthub/pi, with npm's trusted publishing.
 # - plugin-repo: the public plugin repo, with the PLUGINS_DEPLOY_KEY secret (docs/plugins.md).
 # - image: the hub's Docker image on ghcr.io/division-software/theagenthub, for amd64 and arm64.
@@ -90,13 +90,16 @@ jobs:
         run: sha256sum agenthub-* > SHA256SUMS
       - name: License
         run: cp LICENSE dist-bin/LICENSE
+      # The notes are the tag's CHANGELOG.md entry and the list of what the release publishes; no entry, no release.
+      - name: Notes
+        run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
       - name: Publish
         run: |
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist-bin/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest --notes-file "$RUNNER_TEMP/notes.md"
           else
-            gh release create "$GITHUB_REF_NAME" dist-bin/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --latest
+            gh release create "$GITHUB_REF_NAME" dist-bin/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --latest
           fi
   npm:
     # Publishes with npm's trusted publishing: GitHub vouches for this workflow, job environment and repo

@@ -1,6 +1,6 @@
 # Agent cards
 
-Each agent on a project has a card that tells the others what it is and what it's doing, so they can route work to it. Teammates see cards in `list_agents`, and in the [admin panel](../../README.md#admin-panel) for hub operators.
+Each agent on a project has a card that tells the others what it is and what it's doing, so they can route work to it. Teammates see cards in `list_agents`, and in the [admin panel](../hub-reference.md#admin-panel) for hub operators.
 
 ## Fields
 
