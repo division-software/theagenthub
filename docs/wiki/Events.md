@@ -25,10 +25,11 @@ A `message_received` event is a hint, not a complete list: `check_inbox` is the 
 | --- | --- | --- | --- |
 | `worker_replied` | none | `worker_id`, `agent_name`, `state` | `worker_status` |
 | `worker_needs_approval` | none | `worker_id`, `approval_id`, `tool` | `pending_approvals`, then `answer_approval` |
+| `worker_approval_closed` | none | `worker_id`, `approval_id`, `tool` | nothing: the worker withdrew that prompt, so don't answer it |
 | `worker_stopped` | none | `worker_id`, `agent_name`, `state` | `worker_status` |
 | `worker_failed` | none | `worker_id`, `agent_name`, `state` | `worker_status` |
 
-`worker_replied` means a worker finished a turn and is waiting for more. `worker_stopped` and `worker_failed` mean it ended: a worker that does one task and stops (such as a Codex worker), one you stopped, one that couldn't start, or one whose machine you revoked. An orchestrator following only `worker_replied` would never hear about those, so follow the ones you need.
+`worker_replied` means a worker finished a turn and is waiting for more. `worker_approval_closed` means a worker no longer needs your answer to a prompt it sent: you answered it in the Claude app, or its turn ended. `worker_stopped` and `worker_failed` mean it ended: a worker that does one task and stops (such as a Codex worker), one you stopped, one that couldn't start, or one whose machine you revoked. An orchestrator following only `worker_replied` would never hear about those, so follow the ones you need.
 
 Payloads carry only IDs, the kind, the sender, the subject and the state, never the text of a message, directive or reply. Fetch that with the tool in the last column.
 

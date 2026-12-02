@@ -171,7 +171,7 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
         expect(e.payloadSchema).toBeDefined();
       }
       const orch = (await rpc("/mcp/orchestrator", "dev-alice-orch", "events/list")).result!.events as Array<{ name: string }>;
-      expect(orch.map((e) => e.name).sort()).toEqual(["worker_failed", "worker_needs_approval", "worker_replied", "worker_stopped"]);
+      expect(orch.map((e) => e.name).sort()).toEqual(["worker_approval_closed", "worker_failed", "worker_needs_approval", "worker_replied", "worker_stopped"]);
     });
 
     it("answers events/subscribe with an error that webhook delivery isn't offered", async () => {

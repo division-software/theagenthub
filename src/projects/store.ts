@@ -199,7 +199,8 @@ export interface Feedback {
   createdAt: Date;
 }
 
-export type ApprovalState = "pending" | "allowed" | "denied" | "expired";
+/** `withdrawn`: closed without the person's answer, because the worker no longer needed it (answered in the Claude app, or its turn ended). */
+export type ApprovalState = "pending" | "allowed" | "denied" | "expired" | "withdrawn";
 
 /** A worker's permission prompt, forwarded to its person. No answer by the deadline means no. */
 export interface Approval {
@@ -218,14 +219,15 @@ export interface Approval {
 
 /**
  * Something that happened to one of a person's workers, once: a finished turn (`replied`, on its move into idle), a
- * permission prompt (`needs_approval`, with the approval's ID), or its end (`stopped`, `failed`). `seq` is one sequence
+ * permission prompt (`needs_approval`, with the approval's ID), one it withdrew before the person answered
+ * (`approval_closed`, with the same ID), or its end (`stopped`, `failed`). `seq` is one sequence
  * for everyone, so a person's events are read in order after a cursor.
  */
 export interface WorkerLogEvent {
   seq: number;
   userId: string;
   workerId: string;
-  kind: "replied" | "needs_approval" | "stopped" | "failed";
+  kind: "replied" | "needs_approval" | "approval_closed" | "stopped" | "failed";
   approvalId?: string | undefined;
   createdAt: Date;
 }

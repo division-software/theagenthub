@@ -67,6 +67,14 @@ const ORCHESTRATOR_EVENTS = [
     payloadSchema: { type: "object", properties: { worker_id: str, approval_id: str, tool: str }, required: ["worker_id", "approval_id", "tool"] },
   },
   {
+    name: "worker_approval_closed",
+    description:
+      "One of your workers withdrew a permission prompt before you answered it: it was answered in the Claude app (Remote Control), or the worker's turn ended. Don't answer it; it's gone from pending_approvals.",
+    delivery: DELIVERY,
+    inputSchema: NO_ARGS,
+    payloadSchema: { type: "object", properties: { worker_id: str, approval_id: str, tool: str }, required: ["worker_id", "approval_id", "tool"] },
+  },
+  {
     name: "worker_stopped",
     description: "One of your workers stopped (it finished, you stopped it, or its machine went away). Read its last reply with worker_status.",
     delivery: DELIVERY,
@@ -267,7 +275,7 @@ async function pollDirectives(deps: EventsDeps, user: User, args: Record<string,
 
 async function pollWorkers(deps: EventsDeps, user: User, name: string, args: Record<string, unknown>, r: Read): Promise<Page> {
   if (Object.keys(args).length) throw invalid("this event takes no arguments");
-  const kind = { worker_replied: "replied", worker_needs_approval: "needs_approval", worker_stopped: "stopped", worker_failed: "failed" }[name]!;
+  const kind = { worker_replied: "replied", worker_needs_approval: "needs_approval", worker_approval_closed: "approval_closed", worker_stopped: "stopped", worker_failed: "failed" }[name]!;
   let after: number;
   if (r.cursor !== null) after = intField(decode(r.cursor, "w"), "s");
   else after = await deps.store.workerEventSeqBefore(user.id, r.since ?? new Date(r.now.getTime() + 1000));
@@ -299,7 +307,7 @@ async function pollWorkers(deps: EventsDeps, user: User, name: string, args: Rec
       eventId: `we_${e.seq}`,
       name,
       timestamp: e.createdAt.toISOString(),
-      data: kind !== "needs_approval" ? { worker_id: w.id, agent_name: w.agentName, state: w.state } : { worker_id: w.id, approval_id: e.approvalId ?? "", tool: approval?.tool ?? "" },
+      data: !e.approvalId ? { worker_id: w.id, agent_name: w.agentName, state: w.state } : { worker_id: w.id, approval_id: e.approvalId ?? "", tool: approval?.tool ?? "" },
       cursor: encode({ k: "w", s: e.seq }),
     });
     last = e.seq;
