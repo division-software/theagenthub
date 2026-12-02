@@ -2,6 +2,18 @@
 
 Releases of the `agenthub` CLI and the harness plugins, which ship at the same version (`package.json`). How to publish one is in [docs/cli-downloads.md](docs/cli-downloads.md#publishing-a-release).
 
+## 0.5.8
+
+The npm packages that 0.5.7 couldn't publish, and release notes that list everything a release publishes. Nothing changes on the hub.
+
+- **`@theagenthub/cli`, `@theagenthub/opencode` and `@theagenthub/pi` are on npm again.** 0.5.7's npm publish was refused because the packages still named the old plugin repo as their source; they now name `division-software/theagenthub`, and npm shows provenance for each version. If you use the OpenCode or pi plugin, or installed the CLI with npm, update now: 0.5.7 never reached npm.
+- **Release notes list every package.** Each GitHub release now has its changelog entry followed by the binaries and `SHA256SUMS`, the npm packages, the plugin repo tag and the hub's Docker image, each at that version.
+
+### Upgrading
+
+- **Each machine:** a CLI from 0.5.7 updates itself; otherwise run `agenthub update` (or `npm install -g @theagenthub/cli@latest`).
+- **Plugins:** OpenCode and pi pick up the new npm packages after a restart (or `pi install npm:@theagenthub/pi`).
+
 ## 0.5.7
 
 The source is public, and the CLI now keeps itself up to date. Also: launcher workers show up in the Claude app, the hub's Docker image is published, safer downloads and sign-in, and limits on sign-in endpoints. Update the hub first (it runs two migrations), then each machine and plugin.
