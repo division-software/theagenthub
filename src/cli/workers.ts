@@ -70,7 +70,7 @@ export interface HarnessDef {
    * Reads one line of its output: a reply, whether a turn started or ended, a permission prompt for the person, or
    * another request from the harness that the launcher can't handle (`unsupported`, answered with an error).
    */
-  read(line: string): { reply?: string; turnStarted?: boolean; turnEnded?: boolean; permission?: PermissionRequest; unsupported?: string; activity?: Activity[]; remoteControl?: { url?: string | undefined; error?: string } } | undefined;
+  read(line: string): { reply?: string; turnStarted?: boolean; turnEnded?: boolean; permission?: PermissionRequest; unsupported?: string; activity?: Activity[]; remoteControl?: { url?: string | undefined; error?: string }; withdrawn?: string } | undefined;
   /** The line that turns on Remote Control under this name, for harnesses that have it; written before the prompt. */
   remoteControl?(name: string): string;
   /** The line that answers a permission prompt, for harnesses that forward them. */
@@ -131,6 +131,8 @@ export const HARNESS_DEFS: Record<string, HarnessDef> = {
       if (ev?.type === "control_response" && res?.request_id === REMOTE_CONTROL_REQUEST) {
         return { remoteControl: res.subtype === "success" ? { url: res.response?.session_url } : { error: res.error ?? "no reason given" } };
       }
+      // A permission prompt it no longer needs answered: answered in the Claude app (Remote Control), or its turn ended.
+      if (ev?.type === "control_cancel_request" && typeof ev.request_id === "string") return { withdrawn: ev.request_id };
       if (ev?.type === "result") return { reply: typeof ev.result === "string" ? ev.result : undefined, turnEnded: true };
       // Each turn opens with an init event, including one its Stop hook started by waking it.
       if (ev?.type === "system" && ev.subtype === "init") return { turnStarted: true };
@@ -558,6 +560,8 @@ export interface WorkerDeps {
   reportDirective?: (r: DirectiveReport) => Promise<void>;
   /** Forwards a permission prompt to the person; undefined when the hub couldn't take it, which means no. */
   requestApproval?: (r: { workerId: string; tool: string; summary: string }) => Promise<{ approvalId: string; expiresInMs: number } | undefined>;
+  /** Closes a forwarded prompt the worker no longer needs answered, so the person isn't asked any more. */
+  withdrawApproval?: (approvalId: string) => Promise<void>;
   /** How long to wait for an answer before saying no here; the hub's deadline, by default 10 minutes. */
   approvalTimeoutMs?: number;
   /** The hub this launcher runs for: workers join it, and only it. */
@@ -588,6 +592,9 @@ interface Running {
   activityTimer?: NodeJS.Timeout | undefined;
   /** Permission prompts forwarded to the person, by approval ID. */
   approvals: Map<string, { req: PermissionRequest; timer: NodeJS.Timeout }>;
+  /** Permission prompts on their way to the hub, by the harness's request ID; and those withdrawn meanwhile. */
+  asking: Map<string, Promise<{ approvalId: string; expiresInMs: number } | undefined>>;
+  withdrawn: Set<string>;
   def: HarnessDef;
   dir: string;
   root: string;
@@ -876,7 +883,7 @@ export class Workers {
       return fail(`couldn't start ${def.bin}: ${(err as Error).message}`);
     }
     let resolveFinished!: () => void;
-    const run: Running = { child, bin: def.bin, input: def.input, awaiting: [], approvals: new Map(), activity: [], nextN: 1, def, dir, root, branch, startPoint, folder: inFolder, stopping: false, finished: new Promise((r) => (resolveFinished = r)) };
+    const run: Running = { child, bin: def.bin, input: def.input, awaiting: [], approvals: new Map(), asking: new Map(), withdrawn: new Set(), activity: [], nextN: 1, def, dir, root, branch, startPoint, folder: inFolder, stopping: false, finished: new Promise((r) => (resolveFinished = r)) };
     this.running.set(c.worker_id, run);
     this.save();
     // Its sign-in can't be renewed inside a running harness, so it stops, saying why, a minute before it ends. One
@@ -922,6 +929,7 @@ export class Workers {
       const r = def.read(line);
       for (const a of r?.activity ?? []) this.note(c.worker_id, run, a.kind, a.text);
       if (r?.permission) return void this.forward(c.worker_id, run, r.permission);
+      if (r?.withdrawn) return this.withdraw(c.worker_id, run, r.withdrawn);
       if (r?.remoteControl) {
         const rc = r.remoteControl;
         return void this.d.print?.(rc.url ? `Worker ${c.agent_name} is in the Claude app: ${rc.url}` : `Worker ${c.agent_name} couldn't turn on Remote Control: ${rc.error ?? "no reason given"}`);
@@ -1059,7 +1067,12 @@ export class Workers {
     const said = req.description ? `\n(The worker describes it as: ${req.description.replace(/\s+/g, " ").slice(0, 300)})` : "";
     const summary = `${req.tool}: ${input}${said}`;
     // In order with its reports, so a "working" sent earlier can't land after the hub's "waiting_approval".
-    const asked = await this.enqueue(workerId, async () => this.d.requestApproval?.({ workerId, tool: req.tool, summary })).catch(() => undefined);
+    const asking = this.enqueue(workerId, async () => this.d.requestApproval?.({ workerId, tool: req.tool, summary })).catch(() => undefined);
+    run.asking.set(req.requestId, asking);
+    const asked = await asking;
+    // Withdrawn while it was being asked: `withdraw` closes it on the hub, and nothing answers it here.
+    if (run.withdrawn.delete(req.requestId)) return;
+    run.asking.delete(req.requestId);
     if (!asked) return say(false);
     // Time left from the hub's answer, so a machine whose clock is off doesn't deny at once or wait too long.
     const wait = Math.max(Math.min(this.d.approvalTimeoutMs ?? Infinity, asked.expiresInMs), 0);
@@ -1071,6 +1084,34 @@ export class Workers {
     }, wait);
     timer.unref?.();
     run.approvals.set(asked.approvalId, { req, timer });
+  }
+
+  /**
+   * The worker no longer needs the person's answer to a prompt: it was answered in the Claude app (Remote Control), or
+   * its turn ended. Its copy on the hub is closed, so the orchestrator stops asking, and the launcher never answers it.
+   * Runs as the line is read, so the hub hears it before the end of the turn that follows.
+   */
+  private withdraw(workerId: string, run: Running, requestId: string): void {
+    const asking = run.asking.get(requestId);
+    let approvalId: string | undefined;
+    if (asking) {
+      run.asking.delete(requestId);
+      run.withdrawn.add(requestId);
+    } else {
+      for (const [id, pending] of run.approvals) {
+        if (pending.req.requestId !== requestId) continue;
+        clearTimeout(pending.timer);
+        run.approvals.delete(id);
+        approvalId = id;
+        break;
+      }
+      if (!approvalId) return;
+    }
+    void this.enqueue(workerId, async () => {
+      const id = approvalId ?? (await asking)?.approvalId;
+      if (id) await this.d.withdrawApproval?.(id);
+    }).catch(() => undefined);
+    if (!run.approvals.size) void this.report(workerId, { workerId, state: "working" });
   }
 
   /** The person's answer to a forwarded permission prompt. Ignored once answered, or after it timed out here. */

@@ -1823,6 +1823,31 @@ describe("the worker events log", () => {
     expect(await log()).toEqual([[w.id, "needs_approval", a.id], [w.id, "replied"]]);
   });
 
+  it("closes an approval its worker withdrew, once, and logs that for the orchestrator", async () => {
+    const { svc, user, launcher, machine, started, report, log, mem } = await setup();
+    const w = await started({ level: "edit" });
+    await report(w.id, "working");
+    const a = await svc.requestApproval(launcher, machine.id, { workerId: w.id, tool: "Bash", summary: "npm test" });
+    // Only this machine's launcher may.
+    await expect(svc.withdrawApproval({ ...launcher, familyId: "other" }, machine.id, a.id)).rejects.toThrow();
+    await expect(svc.withdrawApproval(launcher, machine.id, "apr_nope")).rejects.toThrow(/no approval/);
+    expect(await svc.withdrawApproval(launcher, machine.id, a.id)).toEqual({ approval_id: a.id, state: "withdrawn" });
+    expect((await mem.getApproval(a.id))?.state).toBe("withdrawn");
+    expect(await svc.pendingApprovals(user)).toEqual([]);
+    // Again, or after an answer, nothing changes and nothing more is logged.
+    expect(await svc.withdrawApproval(launcher, machine.id, a.id)).toEqual({ approval_id: a.id, state: "withdrawn" });
+    expect(await log()).toEqual([[w.id, "needs_approval", a.id], [w.id, "approval_closed", a.id]]);
+    // A late answer is told why, and sends the launcher nothing.
+    const before = (await svc.pending(machine.id)).length;
+    expect((await svc.answerApproval(user, a.id, "allow")).note).toMatch(/already withdrawn.*Claude app/);
+    expect((await svc.pending(machine.id)).length).toBe(before);
+    expect((await svc.awaitEvents(user)).events.map((e) => [e.kind, e.approval_id])).toEqual([["needs_approval", a.id], ["approval_closed", a.id]]);
+    const b = await svc.requestApproval(launcher, machine.id, { workerId: w.id, tool: "Bash", summary: "make" });
+    await svc.answerApproval(user, b.id, "deny");
+    expect(await svc.withdrawApproval(launcher, machine.id, b.id)).toEqual({ approval_id: b.id, state: "denied" });
+    expect((await log()).filter((e) => e[1] === "approval_closed")).toHaveLength(1);
+  });
+
   it("logs stopped and failed once, and nothing after a worker has ended", async () => {
     const { started, report, log } = await setup();
     const w1 = await started();
@@ -2154,6 +2179,8 @@ describe("built-in harness definitions", () => {
     expect(c.read('{"type":"control_response","response":{"subtype":"error","request_id":"agenthub-remote-control","error":"Remote Control is disabled"}}')).toEqual({ remoteControl: { error: "Remote Control is disabled" } });
     expect(c.read('{"type":"control_response","response":{"subtype":"success","request_id":"other"}}')).toBeUndefined();
     expect(HARNESS_DEFS.codex!.remoteControl).toBeUndefined();
+    // A prompt answered elsewhere (in the Claude app), or no longer needed, is withdrawn.
+    expect(c.read('{"type":"control_cancel_request","request_id":"req-9"}')).toEqual({ withdrawn: "req-9" });
     // On unless launch.remote_control is false.
     expect(launchPolicy({}).remoteControl).toBe(true);
     expect(launchPolicy({ launch: { remote_control: false } }).remoteControl).toBe(false);
@@ -2398,6 +2425,75 @@ describe("approvals", { timeout: 30_000 }, () => {
     // Only the person's own approvals.
     const other = await orchestratorToken("mo");
     expect((await toolResult(await mcp("/mcp/orchestrator", other, "pending_approvals"))).approvals).toEqual([]);
+
+    ac.abort();
+    expect(await done).toBe(0);
+  });
+
+  it("closes the orchestrator's copy of a prompt answered in the Claude app, and never answers it itself", async () => {
+    const { HARNESS_DEFS } = await import("../src/cli/workers.js");
+    const script = join(home, "app-answers-harness.mjs");
+    // Asks, then, once the test taps (or at once, for RACE), says the prompt was answered elsewhere, as Claude Code
+    // does when Remote Control answers it. It keeps every line the launcher writes to it.
+    writeFileSync(
+      script,
+      `import { createInterface } from "node:readline";
+       import { appendFileSync, existsSync } from "node:fs";
+       const seen = process.env.AGENTHUB_HOME + "/stdin-" + process.env.AGENTHUB_WORKER + ".log";
+       const tap = process.env.AGENTHUB_HOME + "/tap-" + process.env.AGENTHUB_WORKER;
+       createInterface({ input: process.stdin }).on("line", (l) => {
+         appendFileSync(seen, l + "\\n");
+         const ev = JSON.parse(l);
+         if (ev.type !== "user") return;
+         console.log(JSON.stringify({ type: "system", subtype: "init" }));
+         console.log(JSON.stringify({ type: "control_request", request_id: "req-app", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "npm test" } } }));
+         const answered = () => {
+           console.log(JSON.stringify({ type: "control_cancel_request", request_id: "req-app" }));
+           console.log(JSON.stringify({ type: "result", result: "ran from the app" }));
+         };
+         if (ev.message.content.includes("RACE")) return answered();
+         const t = setInterval(() => { if (existsSync(tap)) { clearInterval(t); answered(); } }, 50);
+       });
+       process.on("SIGTERM", () => process.exit(0));
+       setInterval(() => {}, 1000);`,
+    );
+    const asking = { ...HARNESS_DEFS["claude-code"]!, bin: process.execPath, args: () => [script] };
+    const lines: string[] = [];
+    const ac = new AbortController();
+    const done = runLauncher(base, {
+      store, env, signIn, signal: ac.signal, which: (b) => b === "claude", hostname: () => "app-box", platform: "linux",
+      harnessDefs: { "claude-code": asking }, print: (l) => lines.push(l), approvalTimeoutMs: 1500,
+      sleep: (ms, signal) => new Promise((r) => { const t = setTimeout(r, Math.min(ms, 50)); signal?.addEventListener("abort", () => { clearTimeout(t); r(); }); }),
+    });
+    await waitFor(() => lines.some((l) => l.startsWith("Online")));
+    const orch = await orchestratorToken("lena");
+    const call = async (name: string, args: Record<string, unknown> = {}) => toolResult(await mcp("/mcp/orchestrator", orch, name, args));
+    const machine = readMachineId(base, env);
+    const since = (await call("await_events", { wait_seconds: 0 })).cursor as string;
+    const wrote = (id: string) => (existsSync(join(home, `stdin-${id}.log`)) ? readFileSync(join(home, `stdin-${id}.log`), "utf8") : "");
+
+    for (const task of ["Run the tests", "RACE Run the tests"]) {
+      const w = await call("start_session", { project: "github.com/acme/shop", task, level: "edit", machine });
+      if (!task.startsWith("RACE")) {
+        await waitFor(async () => ((await call("pending_approvals")).approvals as Array<{ worker_id: string }>).some((a) => a.worker_id === w.worker_id));
+        writeFileSync(join(home, `tap-${w.worker_id}`), "");
+      }
+      let status: Record<string, unknown> = {};
+      await waitFor(async () => (status = await call("worker_status", { worker_id: w.worker_id })).state === "idle");
+      expect(status.reply).toBe("ran from the app");
+      // The orchestrator's copy is gone, and it hears why.
+      await waitFor(async () => !((await call("pending_approvals")).approvals as Array<{ worker_id: string }>).some((a) => a.worker_id === w.worker_id));
+      let events: Array<{ kind: string; worker_id: string; approval_id?: string }> = [];
+      await waitFor(async () => (events = ((await call("await_events", { since, wait_seconds: 0 })).events as typeof events).filter((e) => e.worker_id === w.worker_id)).some((e) => e.kind === "approval_closed"));
+      const closed = events.find((e) => e.kind === "approval_closed")!;
+      expect(events.find((e) => e.kind === "needs_approval")?.approval_id).toBe(closed.approval_id);
+      // A late answer changes nothing.
+      expect((await call("answer_approval", { approval_id: closed.approval_id, decision: "deny" })).note).toContain("already withdrawn");
+      // Past the launcher's own timeout, it still never answered the prompt.
+      await new Promise((r) => setTimeout(r, 1800));
+      expect(wrote(w.worker_id)).not.toContain("control_response");
+      await call("stop_session", { worker_id: w.worker_id });
+    }
 
     ac.abort();
     expect(await done).toBe(0);

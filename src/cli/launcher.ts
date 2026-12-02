@@ -407,6 +407,18 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
       return undefined; // can't ask, so the answer is no
     }
   };
+  const withdrawApproval = async (approvalId: string) => {
+    try {
+      await fetchFn(`${hub}/api/launcher/approval/withdraw`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${await token()}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ machine_id: machineId, approval_id: approvalId }),
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      /* the hub expires it; an answer that comes anyway is ignored here */
+    }
+  };
   const reportActivity = async (workerId: string, activity: Array<{ at: string; kind: string; text: string; n: number }>) => {
     try {
       const res = await fetchFn(`${hub}/api/launcher/activity`, {
@@ -449,6 +461,7 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
     workerToken,
     reportActivity,
     requestApproval,
+    withdrawApproval,
     ...(deps.approvalTimeoutMs ? { approvalTimeoutMs: deps.approvalTimeoutMs } : {}),
     reportDirective,
     defs: deps.harnessDefs ?? HARNESS_DEFS,

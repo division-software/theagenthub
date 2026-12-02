@@ -529,7 +529,7 @@ export class LauncherService {
    * Logs something that happened to one of the person's workers, for await_events and the orchestrator's events. Events are
    * hints: a failure to log one is reported and never stops what the worker's lifecycle was doing.
    */
-  private async logEvent(w: Worker, kind: "replied" | "needs_approval" | "stopped" | "failed", approvalId?: string): Promise<void> {
+  private async logEvent(w: Worker, kind: WorkerLogEvent["kind"], approvalId?: string): Promise<void> {
     try {
       await this.o.store.addWorkerEvent({ userId: w.userId, workerId: w.id, kind, ...(approvalId ? { approvalId } : {}), createdAt: this.now() });
     } catch (err) {
@@ -778,7 +778,7 @@ export class LauncherService {
         project_id: projectId,
         state: w.state,
         // A turn's reply, or a one-shot harness's, which ends with its reply instead of going idle.
-        ...(e.kind !== "needs_approval" && w.reply ? { reply: cutReply(w.reply) } : {}),
+        ...(!e.approvalId && w.reply ? { reply: cutReply(w.reply) } : {}),
         ...(e.approvalId ? { approval_id: e.approvalId } : {}),
       });
     }
@@ -921,11 +921,30 @@ export class LauncherService {
     const a = await this.o.store.getApproval(approvalId);
     if (!a || a.userId !== user.id) throw new LauncherError("APPROVAL_UNKNOWN", `you have no approval ${approvalId}; see pending_approvals`);
     const answered = await this.o.store.answerApproval(a.id, decision === "allow" ? "allowed" : "denied", this.now());
-    if (!answered) return { approval_id: a.id, state: a.state, note: `it was already ${a.state}` };
+    if (!answered) {
+      const why = a.state === "withdrawn" ? ": the worker no longer needed your answer (it was answered in the Claude app, or its turn ended)" : "";
+      return { approval_id: a.id, state: a.state, note: `it was already ${a.state}${why}` };
+    }
     await this.audit(user, `approval.${decision}`, a.id);
     const worker = await this.o.store.getWorker(a.workerId);
     if (worker && ACTIVE.includes(worker.state)) await this.command(worker, "approval", Math.max(a.deadline.getTime() - this.now().getTime(), 0) + 60_000, { approval_id: a.id, decision });
     return { approval_id: a.id, state: answered.state };
+  }
+
+  /**
+   * The worker's launcher withdraws one of its permission prompts: the worker no longer needs the person's answer
+   * (it was answered in the Claude app through Remote Control, or its turn ended). A pending approval closes as
+   * withdrawn, and the orchestrator hears of it; one already closed is left as it is.
+   */
+  async withdrawApproval(user: User, machineId: string, approvalId: string) {
+    const machine = await this.ownMachine(user, machineId);
+    const a = await this.o.store.getApproval(approvalId);
+    const worker = a && (await this.o.store.getWorker(a.workerId));
+    if (!a || !worker || worker.machineId !== machine.id) throw new LauncherError("APPROVAL_UNKNOWN", `machine ${machine.id} has no approval ${approvalId}`);
+    const closed = await this.o.store.answerApproval(a.id, "withdrawn", this.now());
+    if (!closed) return { approval_id: a.id, state: a.state };
+    await this.logEvent(worker, "approval_closed", a.id);
+    return { approval_id: a.id, state: closed.state };
   }
 
   /** Commands waiting for a machine. Expired ones are left out; `expire` fails their workers, on the hub's sweep. */
