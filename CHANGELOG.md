@@ -2,7 +2,9 @@
 
 Releases of the `agenthub` CLI and the harness plugins, which ship at the same version (`package.json`). How to publish one is in [docs/cli-downloads.md](docs/cli-downloads.md#publishing-a-release).
 
-## Unreleased
+## 0.5.7
+
+The source is public, and the CLI now keeps itself up to date. Also: launcher workers show up in the Claude app, the hub's Docker image is published, safer downloads and sign-in, and limits on sign-in endpoints. Update the hub first (it runs two migrations), then each machine and plugin.
 
 - **The CLI keeps itself up to date, in every harness.** When a session starts and the once-a-day check finds a newer release, `agenthub notify` runs `agenthub update` in the background instead of showing the "newer version" line. It works wherever the hooks or a plugin run `agenthub notify`: Claude Code, Codex, Copilot, OpenCode, pi, Amp, Roo Code (when a task ends) and the rest. It's on by default; `agenthub settings auto-update off` (or `AGENTHUB_AUTO_UPDATE=0`) turns it off. The Claude Code plugin's `auto_update` option is now on by default and leaves it to the CLI; turning it off stops it in Claude Code sessions. A CLI installed with npm can't replace itself, so it keeps the line.
 - **Launcher workers show up in the Claude app.** Each Claude Code worker that `agenthub launcher` starts turns on Remote Control, named after its project (or folder) and agent name (such as `shop w-172f9954`), so you can follow it and answer its permission prompts from your phone. The launcher prints each worker's link. A prompt you answer in the app leaves your orchestrator's `pending_approvals`, and the orchestrator hears `approval_closed` (`await_events`, or the `worker_approval_closed` event), so it doesn't ask you again. Set `launch.remote_control` to `false` in `config.json` to turn it off. Restart the launcher after updating. The hub applies a new migration (`024_approval_withdrawn.sql`) on start.
@@ -16,6 +18,12 @@ Releases of the `agenthub` CLI and the harness plugins, which ship at the same v
 - **Web apps now show an Allow page.** When an app that returns to a web address asks to sign in as you, the hub shows **Allow an app?** and gives it access only after you press Allow. Apps that return to your own machine (`localhost`) go straight through, as before.
 - **Webhook deliveries are checked before they are read.** The hub refuses a GitHub delivery with a malformed signature header, or one over 5 MB, without reading its body.
 - **The source is public.** The hub and CLI are under PolyForm Shield 1.0.0 (use, change and self-host, but not to compete with Agent Hub); the plugins stay MIT. Bugs and ideas are welcome as issues.
+
+### Upgrading
+
+- **Hub first.** It applies migrations `023_session_epoch.sql` and `024_approval_withdrawn.sql` on start. With the single-VM compose file, set `HUB_BIND` before you update if your reverse proxy runs on another machine.
+- **Each machine:** run `agenthub update` once. From this release on, the CLI updates itself when a session starts (`agenthub settings auto-update off` turns that off). Then restart `agenthub launcher` where it runs.
+- **Plugins:** update the plugin in each harness. The Claude Code plugin's `auto_update` option is now on by default.
 
 ## 0.5.6
 
