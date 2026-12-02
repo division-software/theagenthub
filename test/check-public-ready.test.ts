@@ -13,7 +13,8 @@ function goodApi(): Record<string, unknown> {
     [`${R}/actions/permissions/fork-pr-contributor-approval`]: { approval_policy: "all_external_contributors" },
     [`${R}/environments/release`]: { name: "release", deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } },
     [`${R}/environments/release/deployment-branch-policies`]: { branch_policies: [{ name: "v*", type: "tag" }] },
-    [`${R}/environments/release/secrets`]: { secrets: [{ name: "PLUGINS_DEPLOY_KEY" }, { name: "VPS_SSH_KEY" }] },
+    [`${R}/environments/release/secrets`]: { secrets: [{ name: "PLUGINS_DEPLOY_KEY" }, { name: "VPS_SSH_KEY" }, { name: "VPS_SSH_HOST" }, { name: "VPS_SSH_KNOWN_HOSTS" }] },
+    [`${R}/actions/variables`]: { variables: [] },
     [`${R}/actions/secrets`]: { secrets: [] },
     [`${R}/actions/organization-secrets`]: { secrets: [] },
     [`${R}/rulesets`]: [{ id: 7, target: "tag" }],
@@ -100,10 +101,19 @@ describe("scripts/check-public-ready.sh", () => {
     expect(r.code).not.toBe(0);
   });
 
+  it("fails while the server's login or host keys are still repo variables, which public logs show", () => {
+    const api = goodApi();
+    api[`${R}/actions/variables`] = { variables: [{ name: "VPS_SSH_HOST" }, { name: "OTHER" }] };
+    const r = run(api);
+    expect(r.lines).toContain("FAIL: VPS_SSH_HOST is a repo variable, which public logs show; delete it (it's a release environment secret now)");
+    expect(r.lines).toContain("ok: VPS_SSH_KNOWN_HOSTS isn't a repo variable");
+    expect(r.code).not.toBe(0);
+  });
+
   it("combines paginated pages (gh --paginate prints one document per page)", () => {
     const api = goodApi();
-    // Page one has the other secrets, page two the rest: all three must be found.
-    api[`${R}/environments/release/secrets`] = [{ secrets: [{ name: "PLUGINS_DEPLOY_KEY" }] }, { secrets: [{ name: "VPS_SSH_KEY" }] }];
+    // Page one has some secrets, page two the rest: all of them must be found.
+    api[`${R}/environments/release/secrets`] = [{ secrets: [{ name: "PLUGINS_DEPLOY_KEY" }, { name: "VPS_SSH_HOST" }] }, { secrets: [{ name: "VPS_SSH_KEY" }, { name: "VPS_SSH_KNOWN_HOSTS" }] }];
     const r = run(api);
     for (const l of r.lines) expect(l).toMatch(/^ok: /);
     expect(r.code).toBe(0);

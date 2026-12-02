@@ -74,12 +74,12 @@ The `image` job pushes to GitHub's container registry, where a new package start
 
 ### Settings for the release workflow (one time)
 
-The secrets go in the **`release`** environment (**Settings**, then **Environments**), whose deployment rule allows only `v*` tags, so nothing but a release can read them. A tag ruleset lets only admins create, move or delete `v*` tags. The variables stay under **Settings**, then **Secrets and variables**, then **Actions**. **Settings**, then **Actions**, must also require approval for workflows from all outside contributors. [`scripts/check-public-ready.sh`](../scripts/check-public-ready.sh) checks all of this.
+The secrets go in the **`release`** environment (**Settings**, then **Environments**), whose deployment rule allows only `v*` tags, so nothing but a release can read them. A tag ruleset lets only admins create, move or delete `v*` tags. **Settings**, then **Actions**, must also require approval for workflows from all outside contributors. [`scripts/check-public-ready.sh`](../scripts/check-public-ready.sh) checks all of this.
 
 - **npm trusted publishing** (no npm token): for each of the three packages, on npmjs.com open the package, then **Settings**, then **Trusted publishing**, and add GitHub Actions with organization `division-software`, repository `theagenthub`, workflow `release.yml` and environment `release`. The `npm` job then publishes with GitHub's OIDC token, and npm shows provenance for each version. npm only accepts it while each package's `repository.url` names this repo (`plugins/*/package.json`), and a new trusted publisher expires if its first publish doesn't happen within 2 days: then delete it and add it again.
 - **`PLUGINS_DEPLOY_KEY`** (secret): see [plugins.md](plugins.md#releasing).
-- **`VPS_SSH_HOST`** (variable): the server as `user@<ip>`. That user needs write access to `/opt/agenthub` and to Docker (the `docker` group).
-- **`VPS_SSH_KNOWN_HOSTS`** (variable): the output of `ssh-keyscan <ip>`.
+- **`VPS_SSH_HOST`** (secret): the server as `user@<ip>`. It's a secret, not a variable, so the public logs show it masked. That user needs write access to `/opt/agenthub` and to Docker (the `docker` group).
+- **`VPS_SSH_KNOWN_HOSTS`** (secret): the output of `ssh-keyscan <ip>`.
 - **`VPS_SSH_KEY`** (secret): a private key whose public half is in that user's `~/.ssh/authorized_keys` on the server. Make one just for this: `ssh-keygen -t ed25519 -N '' -f agenthub-release`.
 
 ### By hand

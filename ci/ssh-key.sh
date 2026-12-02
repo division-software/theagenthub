@@ -3,8 +3,15 @@
 # runner's ~/.ssh: `ssh`, `scp` and git use it through wrappers put first on PATH. The runner empties
 # $RUNNER_TEMP when the job ends, and the workflow removes the key in an `always()` step as well.
 #
-#   SSH_KEY=<private key> SSH_KNOWN_HOSTS=<known_hosts lines> ci/ssh-key.sh
+#   SSH_KEY=<private key> SSH_KNOWN_HOSTS=<known_hosts lines> [SSH_HOST=user@host] ci/ssh-key.sh
+#
+# With SSH_HOST, the login and the address are masked on their own too, for the rest of the job: GitHub
+# masks a secret only as a whole, and ssh, scp and known_hosts print the address alone.
 set -euo pipefail
+if [ -n "${SSH_HOST:-}" ]; then
+  echo "::add-mask::${SSH_HOST#*@}"
+  [ "${SSH_HOST%@*}" != "$SSH_HOST" ] && echo "::add-mask::${SSH_HOST%@*}"
+fi
 dir="${RUNNER_TEMP:?}/ssh"
 rm -rf "$dir"
 mkdir -p "$dir/bin"

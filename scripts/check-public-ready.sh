@@ -45,7 +45,7 @@ if j=$(apilist "$R/environments/release/deployment-branch-policies"); then
   else fail "the release environment should allow exactly one rule: tags matching v*"; fi
 else cant "read the release environment's deployment rules"; fi
 
-secrets="PLUGINS_DEPLOY_KEY VPS_SSH_KEY"
+secrets="PLUGINS_DEPLOY_KEY VPS_SSH_KEY VPS_SSH_HOST VPS_SSH_KNOWN_HOSTS"
 if j=$(apilist "$R/environments/release/secrets"); then
   for s in $secrets; do
     if printf %s "$j" | jq -e --arg s "$s" 'any(.secrets[]; .name == $s)' >/dev/null; then ok "$s is a release environment secret"
@@ -66,6 +66,14 @@ if j=$(apilist "$R/actions/organization-secrets"); then
     else ok "$s isn't an org secret this repo can read"; fi
   done
 else cant "read the org secrets this repo can use"; fi
+
+# Variables are printed in the logs, which anyone can read once the repo is public.
+if j=$(apilist "$R/actions/variables"); then
+  for v in VPS_SSH_HOST VPS_SSH_KNOWN_HOSTS; do
+    if printf %s "$j" | jq -e --arg v "$v" 'any(.variables[]; .name == $v)' >/dev/null; then fail "$v is a repo variable, which public logs show; delete it (it's a release environment secret now)"
+    else ok "$v isn't a repo variable"; fi
+  done
+else cant "read the repo's variables"; fi
 
 if j=$(apilist "$R/rulesets"); then
   found=0
