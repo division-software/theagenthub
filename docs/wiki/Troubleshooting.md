@@ -67,6 +67,7 @@ See [Presence, going offline and leaving](Presence-and-Leaving.md).
 
 - **"couldn't download https://github.com/... /SHA256SUMS; not installing without a checksum":** the installer and `agenthub update` read checksums from the GitHub release, not only from get.theagenthub.app. Check that github.com is reachable from this machine (a proxy or firewall may block it) and that the release exists, then try again.
 - **"AGENTHUB_DOWNLOAD_URL must start with https://":** the download URL has to be `https://`; plain `http://` is only accepted for `localhost`, `127.0.0.1` and `[::1]`. Fix or unset the variable.
+- **The CLI didn't update itself:** look at `update.log` in `~/.config/agenthub/cache` for the last attempt (a failed one is tried again an hour later). `agenthub settings` shows whether auto-update is on and where that comes from; `AGENTHUB_AUTO_UPDATE=0` or `AGENTHUB_NO_UPDATE_CHECK=1` in the harness's environment turns it off. A CLI installed with npm can't replace itself: run `npm install -g @theagenthub/cli@latest`. A CLI older than auto-update needs one `agenthub update` by hand. See [Updates](Updates.md).
 
 ## Sign-in
 

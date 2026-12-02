@@ -6,7 +6,7 @@ The sources live here, in [`plugins/`](../plugins/). Each release builds them in
 
 | Harness | Source | Users install with | What it carries |
 | --- | --- | --- | --- |
-| Claude Code | [`plugins/agenthub/`](../plugins/agenthub/) | `/plugin marketplace add division-software/agenthub-plugins` | MCP server, hooks, skill, CLI updates |
+| Claude Code | [`plugins/agenthub/`](../plugins/agenthub/) | `/plugin marketplace add division-software/agenthub-plugins` | MCP server, hooks, skill, an `auto_update` switch |
 | Codex | the same directory (`.codex-plugin/`) | `codex plugin marketplace add division-software/agenthub-plugins` and `codex plugin add agenthub@agenthub`, with `features.plugins = true` | MCP server, hooks (trusted in `/hooks`), skill |
 | Copilot CLI | the same directory | `copilot plugin install division-software/agenthub-plugins` | Reads the Claude Code manifest; `agenthub hooks install copilot` if its notices don't show |
 | Copilot in VS Code | the same directory | `vscode://chat-plugin/add-marketplace?ref=division-software%2Fagenthub-plugins`, then install agenthub | MCP server and skill from the Claude Code manifest; notices from `agenthub hooks install copilot` |
@@ -53,7 +53,7 @@ scripts/publish-plugin-repo.sh           # dist-plugins/repo/ -> division-softwa
 scripts/publish-npm.sh                   # @theagenthub/cli, @theagenthub/opencode, @theagenthub/pi (npm login, theagenthub org)
 ```
 
-For the workflow's `plugin-repo` job, make a key just for it with `ssh-keygen -t ed25519 -N '' -f agenthub-plugins-deploy`. Add `agenthub-plugins-deploy.pub` to [division-software/agenthub-plugins](https://github.com/division-software/agenthub-plugins) under **Settings**, then **Deploy keys**, with **Allow write access** checked. Then add the private key `agenthub-plugins-deploy` to this repo as the Actions secret `PLUGINS_DEPLOY_KEY`.
+For the workflow's `plugin-repo` job, make a key just for it with `ssh-keygen -t ed25519 -N '' -f agenthub-plugins-deploy`. Add `agenthub-plugins-deploy.pub` to [division-software/agenthub-plugins](https://github.com/division-software/agenthub-plugins) under **Settings**, then **Deploy keys**, with **Allow write access** checked. Then add the private key `agenthub-plugins-deploy` to this repo as the secret `PLUGINS_DEPLOY_KEY` in the `release` environment.
 
 Check the plugin with `claude plugin validate plugins/agenthub`, and the generated repo with `claude plugin validate dist-plugins/repo`. To try it without publishing, run `claude --plugin-dir plugins/agenthub`, or `claude plugin marketplace add ./dist-plugins/repo`.
 

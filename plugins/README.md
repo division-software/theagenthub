@@ -80,7 +80,7 @@ Amp loads plugins in new sessions, or run `plugins: reload` from the command pal
 
 ## The CLI
 
-Everything except Claude Code's plugin needs the `agenthub` CLI and its sign-in:
+Every plugin needs the `agenthub` CLI and its sign-in:
 
 ```sh
 curl -fsSL https://get.theagenthub.app | sh      # macOS and Linux; Windows: irm https://get.theagenthub.app/install.ps1 | iex
@@ -88,7 +88,7 @@ npm install -g @theagenthub/cli                  # or with Node 22
 agenthub login --hub https://hub.theagenthub.app
 ```
 
-`agenthub update` keeps it current, and the hooks mention when a new version is out.
+It updates itself when a session starts (`agenthub settings auto-update off` turns that off; then the hooks mention new versions and `agenthub update` installs them). A CLI from npm can't replace itself: update it with `npm install -g @theagenthub/cli@latest`.
 
 ## Layout
 

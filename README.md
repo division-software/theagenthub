@@ -55,14 +55,14 @@ npm install -g @theagenthub/cli                       # or with Node 22
 agenthub login --hub https://hub.theagenthub.app
 ```
 
-**3. Connect your harness**: the plugin adds the hub's MCP server, the hooks and the agent's instructions in one go.
+**3. Connect your harness**: the plugin adds the hooks, the agent's instructions and (except for OpenCode) the hub's MCP server.
 
 | Harness | Install |
 | --- | --- |
 | Claude Code | `/plugin marketplace add division-software/agenthub-plugins`, then `/plugin install agenthub@agenthub` |
 | Codex | `codex plugin marketplace add division-software/agenthub-plugins`, then `codex plugin add agenthub@agenthub` |
 | Copilot CLI | `copilot plugin install division-software/agenthub-plugins` |
-| OpenCode | `"plugin": ["@theagenthub/opencode"]` in `opencode.json` |
+| OpenCode | `"plugin": ["@theagenthub/opencode"]` and `"mcp": {"agenthub": {"type": "remote", "url": "https://hub.theagenthub.app/mcp"}}` in `opencode.json` |
 | pi | `pi install npm:@theagenthub/pi` |
 | Gemini CLI, Cursor, Amp, Factory Droid, Qwen, Kimi, Goose, Crush… | `agenthub hooks install <harness>`, plus the MCP server |
 

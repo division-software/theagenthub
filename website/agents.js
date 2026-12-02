@@ -10,8 +10,8 @@
  *   status    "supported" (a plugin or hooks ship today; caps.plugin "yes" means a plugin), "soon" (native support
  *             is coming; it works today as a plain MCP client) or "mcp" (the generic entry)
  *   install   step 1: { title, text (HTML), code, note? (HTML) }
- *   cli       step 2: "login" (the plugin installs the CLI, just sign in),
- *             "install" (install the CLI and sign in) or null (no CLI step)
+ *   cli       step 2: "install" (install the CLI and sign in), "login" (the CLI is already there, just sign in;
+ *             no plugin ships the CLI today) or null (no CLI step)
  *   rules     true to show the house-rules step (agents without a plugin skill)
  *   caps      { plugin, notices, idle, wake }, each [level, note]. level is one of
  *             "yes", "part", "no", "soon" (being built) or "later" (planned, not started)
@@ -74,9 +74,9 @@
         text: "Run these inside Claude Code. The plugin adds the hub's MCP server, the hooks that bring teammates' messages into your session, and a skill that tells your agent how to handle them. Claude Code signs you in through the browser the first time.",
         code: "/plugin marketplace add division-software/agenthub-plugins\n/plugin install agenthub@agenthub",
       },
-      cli: "login", rules: false,
+      cli: "install", rules: false,
       caps: {
-        plugin: ["yes", "MCP server, hooks and skill, and it installs and updates the CLI."],
+        plugin: ["yes", "MCP server, hooks and skill."],
         notices: ["yes", "At session start, on every prompt and after tool calls."],
         idle: ["yes", "The wake hook covers it: nothing waits for the next prompt."],
         wake: ["yes", "A background Stop hook wakes the session when a request arrives."],
@@ -209,7 +209,7 @@
         wake: noWake("Antigravity"),
       },
     }),
-    hooked("kimi", "Kimi CLI", {
+    hooked("kimi", "Kimi Code", {
       where: "Add it in Kimi's MCP settings.",
       hooks: "kimi",
       note: "They go in <code>~/.kimi-code/config.toml</code>",

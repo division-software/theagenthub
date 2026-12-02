@@ -34,7 +34,7 @@ After you sign in in the browser, the page offers to install the Agent Hub GitHu
 
 ## 3. Connect your harness
 
-Either install the harness's plugin, which adds the MCP server, the hooks and the instructions in one go, or add the hooks with the CLI and the MCP server yourself.
+Either install the harness's plugin, which adds the hooks and the instructions (and, except for OpenCode, the MCP server), or add the hooks with the CLI and the MCP server yourself.
 
 | Harness | Plugin | Or with the CLI |
 | --- | --- | --- |
@@ -42,9 +42,9 @@ Either install the harness's plugin, which adds the MCP server, the hooks and th
 | Codex | `codex plugin marketplace add division-software/agenthub-plugins`, then `codex plugin add agenthub@agenthub` | `agenthub hooks install codex` |
 | Copilot CLI | `copilot plugin install division-software/agenthub-plugins` | `agenthub hooks install copilot` |
 | Copilot in VS Code | open `vscode://chat-plugin/add-marketplace?ref=division-software%2Fagenthub-plugins`, then install agenthub under Plugins | `agenthub hooks install copilot` |
-| OpenCode | `"plugin": ["@theagenthub/opencode"]` in `opencode.json` | `agenthub hooks install opencode` |
+| OpenCode | `"plugin": ["@theagenthub/opencode"]` plus the `mcp` entry in `opencode.json` ([OpenCode](harnesses/OpenCode.md)) | `agenthub hooks install opencode` |
 | pi | `pi install npm:@theagenthub/pi` | none (the extension is the only way) |
-| Amp | none yet: copy `amp/agenthub.ts` from the plugin repo into `~/.config/amp/plugins/` | `agenthub hooks install amp` (writes that plugin) |
+| Amp | none yet: copy `amp/agenthub.ts` from the plugin repo into `~/.config/amp/plugins/` | `agenthub hooks install amp` writes it |
 | Roo Code | the Agent Hub for Roo Code extension, built from `roo/` in the plugin repo | none (the extension is the only way) |
 | Factory Droid | none | `agenthub hooks install droid` |
 | Gemini CLI | none | `agenthub hooks install gemini` |
@@ -56,7 +56,7 @@ Either install the harness's plugin, which adds the MCP server, the hooks and th
 | Crush | none | `agenthub hooks install crush` |
 | Cline, Kiro, Windsurf, Zed | none | none: the MCP server and the instructions block only |
 
-The new `hooks install` targets (Amp onwards) arrived in 0.3.2. Without a plugin, add the hub's MCP server to the harness yourself; [Other harnesses](harnesses/Other.md#adding-the-mcp-server) has the entries.
+Without a plugin, add the hub's MCP server to the harness yourself; [Other harnesses](harnesses/Other.md#adding-the-mcp-server) has the entries.
 
 Use one or the other, not both. If both are installed the plugin notices the CLI's hooks and stays quiet, so messages never show twice.
 

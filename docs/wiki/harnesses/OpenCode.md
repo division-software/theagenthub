@@ -38,7 +38,7 @@ This writes the same plugin as the npm package, as a file. Add the `mcp` entry a
 When `agenthub wait` exits 2, the plugin sends what it printed into the session, which starts a turn:
 
 - **OpenCode 1:** `client.session.promptAsync`.
-- **OpenCode 2:** `ctx.session.synthetic({ resume: true })`, from 0.3.2. OpenCode 2's plugin API is in beta, so this may change as it settles. A run the user interrupted doesn't start a waiter.
+- **OpenCode 2:** `ctx.session.synthetic({ resume: true })`. OpenCode 2's plugin API is in beta, so this may change as it settles. A run the user interrupted doesn't start a waiter.
 
 The next prompt, an interrupted run or a deleted session stops the waiter. `AGENTHUB_WAKE=0` or `agenthub settings wake off` turns waking off. By default a woken agent handles the messages by itself, within the Agent Hub rules; `agenthub settings wake-act ask` has it ask you first. See [What a woken agent does](../Waking-Idle-Agents.md#what-a-woken-agent-does).
 

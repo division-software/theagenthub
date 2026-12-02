@@ -20,8 +20,9 @@ A plugin, if the harness has a plugin system, goes in `plugins/` and is built by
 
 1. Copy the template below to `docs/wiki/harnesses/<Harness-Name>.md`.
 2. Add a row to the table in [README.md](README.md) and to the one in [Waking idle agents](../Waking-Idle-Agents.md).
-3. Add it to [`_Sidebar.md`](../_Sidebar.md) and take it out of the planned table in [Other harnesses](Other.md).
-4. Add it to the plugin table in [Getting started](../Getting-Started.md#3-connect-your-harness) if it has one.
+3. Add it to [`_Sidebar.md`](../_Sidebar.md), and take it out of the list in [Other harnesses](Other.md) if it's there.
+4. Add it to the table in [Getting started](../Getting-Started.md#3-connect-your-harness), and to the one in the repo's `README.md` if it has a plugin.
+5. Add a row to "What each harness supports" in [docs/hub-reference.md](../../hub-reference.md), and an entry to `website/agents.js` for theagenthub.app.
 
 ```md
 # <Harness>

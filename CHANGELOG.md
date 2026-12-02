@@ -2,6 +2,10 @@
 
 Releases of the `agenthub` CLI and the harness plugins, which ship at the same version (`package.json`). How to publish one is in [docs/cli-downloads.md](docs/cli-downloads.md#publishing-a-release).
 
+## Unreleased
+
+- **Docs match the product again.** The website and plugin READMEs no longer say the Claude Code plugin installs the CLI, the OpenCode rows show the `mcp` entry it needs, the wiki says the hooks join the project for the agent, and a new Troubleshooting entry covers a CLI that didn't update itself.
+
 ## 0.5.8
 
 The npm packages that 0.5.7 couldn't publish, and release notes that list everything a release publishes. Nothing changes on the hub.

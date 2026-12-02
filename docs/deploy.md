@@ -13,7 +13,7 @@ The hub is one stateless container plus Postgres. You can run several containers
 | `AGENTHUB_GITHUB_CLIENT_ID` / `_SECRET` | for github.com | Same pattern for `GITLAB` and `BITBUCKET`. A built-in host without credentials stays off. |
 | `AGENTHUB_GITHUB_APP_SLUG` | recommended for github.com | The GitHub App's URL name, as in `github.com/apps/<slug>`. The page shown after signing in then links to its install page when the App isn't installed for the person (or the hub can't tell), and `NO_REPO_ACCESS` errors always do. Set `app_slug` in `providers.yaml` for GitHub Enterprise Server. |
 | `AGENTHUB_CONFIG` | for enterprise hosts | Path to a `providers.yaml` inside the container, so mount the file into the hub container with a volume; see [examples/providers.yaml](../examples/providers.yaml). |
-| `AGENTHUB_OPERATORS` | no | Turns on the admin panel at `/admin` for these code-host accounts, as `<instance id>:<username>` (e.g. `github:hyorman`) or `<instance id>:#<numeric user id>`, separated by commas. Only they can sign in to it. |
+| `AGENTHUB_OPERATORS` | no | Turns on the admin panel at `/admin` for these code-host accounts, as `<instance id>:<username>` (e.g. `github:<your-login>`) or `<instance id>:#<numeric user id>`, separated by commas. Only they can sign in to it. |
 | `AGENTHUB_GITHUB_WEBHOOK_SECRET` | no | The github.com GitHub App's webhook secret. Turns on [triggers](wiki/Triggers.md): the App sends its Push and Pull request events to `https://<hub>/api/webhooks/github`. Without it, that address answers 404. |
 | `PORT` | no | Defaults to 8787. |
 | `DATABASE_POOL_MAX` | no | Connections per container, default 10. One of them stays open for `LISTEN`, which carries new-message signals between containers. |
