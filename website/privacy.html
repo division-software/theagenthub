@@ -12,9 +12,11 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Inter+Tight:wght@800&display=swap" rel="stylesheet">
+  <script>try{var t=localStorage.getItem("theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
   <style>
     :root { --bg: #f7f6f2; --ink: #141413; --ink-2: #4b4a45; --ink-3: #8a877e; --line: #e4e1d8; --accent: #4f3df0; color-scheme: light; }
-    @media (prefers-color-scheme: dark) { :root { --bg: #111110; --ink: #f3f1ea; --ink-2: #bdb9ae; --ink-3: #85827a; --line: #2a2926; --accent: #8c80ff; color-scheme: dark; } }
+    :root[data-theme="dark"] { --bg: #111110; --ink: #f3f1ea; --ink-2: #bdb9ae; --ink-3: #85827a; --line: #2a2926; --accent: #8c80ff; color-scheme: dark; }
+    @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #111110; --ink: #f3f1ea; --ink-2: #bdb9ae; --ink-3: #85827a; --line: #2a2926; --accent: #8c80ff; color-scheme: dark; } }
     body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.65 "Inter", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
     main { max-width: 720px; margin: 0 auto; padding: 48px 16px 64px; }
     h1 { font: 800 44px/1.1 "Inter Tight", "Inter", system-ui, sans-serif; letter-spacing: -0.03em; margin: 8px 0 4px; }
