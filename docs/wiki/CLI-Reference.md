@@ -18,7 +18,7 @@ Set up:
   logout    forget this machine's token
 
 Day to day:
-  settings  show or change waking, joining at session start, directives, and folder sessions
+  settings  show or change waking, joining at session start, directives, auto-update, and folder sessions
   watch     print new messages as they arrive
   update    update this CLI
 
@@ -37,6 +37,7 @@ Environment:
   AGENTHUB_WAKE_ACT=ask|auto  whether a woken agent asks you first; overrides agenthub settings wake-act
   AGENTHUB_DIRECTIVES=0     sessions here leave your orchestrator's instructions queued; overrides agenthub settings directives
   AGENTHUB_AUTOJOIN=0       sessions here don't join the project at start; overrides agenthub settings autojoin
+  AGENTHUB_AUTO_UPDATE=0    this CLI doesn't update itself; overrides agenthub settings auto-update
   AGENTHUB_KEEPALIVE=0      no background keepalive: agents go idle and then offline when quiet
   AGENTHUB_CREDENTIAL_STORE=file|keychain|auto
   AGENTHUB_HOME             config directory (default ~/.config/agenthub)
@@ -114,6 +115,7 @@ usage:
 Replace this CLI with the latest release, after checking it against SHA256SUMS and that it runs.
 
 A CLI installed with npm can't replace itself; update it the way you installed it.
+It also runs in the background when a session starts and a newer release is out, unless agenthub settings auto-update is off.
 
 examples:
   agenthub update
@@ -177,12 +179,13 @@ examples:
 
 ```
 usage:
-  agenthub settings [wake|wake-act|autojoin|directives|folder-sessions]
+  agenthub settings [wake|wake-act|autojoin|directives|auto-update|folder-sessions]
   agenthub settings wake on|off|all [--project]
   agenthub settings wake-act ask|auto [--project]
   agenthub settings autojoin on|off [--project]
   agenthub settings directives on|off [--project]
   agenthub settings <name> default --project
+  agenthub settings auto-update on|off
   agenthub settings folder-sessions on|off
 
 Without arguments, prints a row for each setting: its name, what applies in the repo you're in, and where that comes from (an environment variable, this repo's setting, your setting for every repo, or the default). With just a name, prints that setting's row. With a name and a value, changes it for every repo, or with --project for this repo only.
@@ -191,9 +194,10 @@ wake: whether idle agents are started up when a hub message arrives, in Claude C
 wake-act: what a woken agent does. auto (the default): it handles the messages by itself, within the Agent Hub rules (answers and reviews read-only; handoffs, pushes and merges still wait for you). ask: it tells you what came in and waits for your go-ahead. The same applies when a Stop hook keeps a turn going for a message that came in during it.
 autojoin: when a session starts in a repo that's on the hub, its hooks join the project for it, as the session's own agent, and tell the agent its handle (on, the default). Projects in approval mode still wait for a project admin. off: the session-start notice asks the agent to call join_project itself.
 directives: whether your sessions take directives, your own instructions sent through your orchestrator (send_directive). On by default. A session gets one at its next prompt, tool call or turn end, or at once when it's idle and its harness can be woken, even with wake off. Off: the hooks leave them queued (they expire after a day). Workers started by agenthub launcher get theirs from the launcher instead.
+auto-update: whether this CLI updates itself. On (the default): when a session starts (or a Roo Code task ends) and the once-a-day check finds a newer release, agenthub update runs in the background, in every harness whose hooks or plugin run agenthub notify, and there's no line. Off: a session-start line says when a newer release is out, and agenthub update installs it. The log is update.log in ~/.config/agenthub/cache. It's this machine's setting, so it takes no --project. A CLI installed with npm can't replace itself, so it keeps the line. AGENTHUB_NO_UPDATE_CHECK=1 turns the check off, and auto-update with it.
 folder-sessions: whether your orchestrator can start a session (start_session with a folder) in any folder on this machine, through agenthub launcher, not only in a worktree of one of your projects. Off by default. It's this machine's setting (launch.allow_folders), so it takes no --project; restart agenthub launcher after changing it. A folder session works in the folder directly, creating it if it's missing, but never in /, your home folder, or a folder with your machine's own settings (the launcher's config folder, ~/.ssh, ~/.claude, ~/.codex, $CLAUDE_CONFIG_DIR, $CODEX_HOME), even through a symlink or another path to it, and on macOS never under /System, /.vol, /.nofollow or /.resolve; without a project the launcher gives it no hub sign-in and no Agent Hub server.
 --project sets it for the repo you're in only; it wins over your setting for every repo. <name> default --project removes the repo's own value. The settings are in config.json in ~/.config/agenthub (or $AGENTHUB_HOME).
-AGENTHUB_WAKE, AGENTHUB_WAKE_ACT, AGENTHUB_AUTOJOIN and AGENTHUB_DIRECTIVES win over them for one shell.
+AGENTHUB_WAKE, AGENTHUB_WAKE_ACT, AGENTHUB_AUTOJOIN, AGENTHUB_DIRECTIVES and AGENTHUB_AUTO_UPDATE win over them for one shell.
 
 examples:
   agenthub settings
@@ -212,6 +216,8 @@ examples:
       leave your orchestrator's instructions queued in this repo
   agenthub settings wake default --project
       this repo follows your wake setting again
+  agenthub settings auto-update off
+      don't update this CLI by itself; just say when there's a newer one
   agenthub settings folder-sessions on
       let your orchestrator start sessions in any folder on this machine
 ```
@@ -435,12 +441,13 @@ examples:
 | `AGENTHUB_WAKE_ACT` | `ask` or `auto`. Whether a woken agent asks you before acting on hub messages; wins over `agenthub settings wake-act ask\|auto` for this shell. |
 | `AGENTHUB_DIRECTIVES` | `0`, `off`, `false` or `no` (any case, spaces around it ignored): sessions here leave directives (your own instructions from your orchestrator) queued; wins over `agenthub settings directives` for this shell. |
 | `AGENTHUB_AUTOJOIN` | `0` or `off`: sessions here don't join the project when they start; the agent is asked to call `join_project` itself. Wins over `agenthub settings autojoin` for this shell. |
+| `AGENTHUB_AUTO_UPDATE` | `0`, `off`, `false` or `no`: the CLI doesn't update itself in the background; anything else: it does (the default). Wins over `agenthub settings auto-update` for this shell. The Claude Code plugin sets it to `0` when its `auto_update` option is off. |
 | `AGENTHUB_KEEPALIVE` | `0` turns off the background `agenthub keepalive`. Agents then go `idle` 5 minutes after their last hook or tool call and `offline` after 30. |
 | `AGENTHUB_KEEPALIVE_TARGET` | Set by `agenthub notify` for the background `agenthub keepalive`; you don't set it. |
 | `AGENTHUB_CREDENTIAL_STORE` | `file`, `keychain` or `auto` (the default): where `agenthub login` keeps the token. |
 | `AGENTHUB_HOME` | The config folder, by default `~/.config/agenthub`. |
-| `AGENTHUB_NO_UPDATE_CHECK` | `1` turns off the daily "newer version" line in the session-start notice. |
-| `AGENTHUB_DOWNLOAD_URL` | Where the installer, `agenthub update` and the plugin's auto-install get releases. By default `https://get.theagenthub.app`, whose checksums are checked against the GitHub release. It must be `https://` (`http://` only for `localhost`, `127.0.0.1` or `[::1]`). |
+| `AGENTHUB_NO_UPDATE_CHECK` | `1` turns off the daily "newer version" line in the session-start notice, and auto-update with it. |
+| `AGENTHUB_DOWNLOAD_URL` | Where the installer and `agenthub update` get releases. By default `https://get.theagenthub.app`, whose checksums are checked against the GitHub release. It must be `https://` (`http://` only for `localhost`, `127.0.0.1` or `[::1]`). |
 | `AGENTHUB_VERSION` | For the installer: the release to install, such as `v0.3.2`. |
 | `AGENTHUB_INSTALL_DIR` | For the installer: where to put `agenthub`, by default `~/.local/bin`. |
 | `AGENTHUB_BIN` | For the OpenCode and pi plugins and the copied Amp plugin: the `agenthub` to run. |

@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { notify } from "../src/cli/notify.js";
 import { assetName, cachedLatest, compareVersions, selfUpdate, updateNotice } from "../src/cli/update.js";
 import type { CredentialStore } from "../src/cli/credentials.js";
+import { writeSettings } from "../src/cli/settings.js";
 
 const MIRROR = { AGENTHUB_DOWNLOAD_URL: "https://mirror.example" };
 const tmp = () => mkdtempSync(join(tmpdir(), "agenthub-update-"));
@@ -68,6 +69,52 @@ describe("agenthub update", () => {
     expect(JSON.parse(out).hookSpecificOutput.additionalContext).toContain("agenthub v9.0.0 is available");
     // Not on other events.
     expect(await notify({ format: "claude-code", event: "prompt" }, { store, env, fetch: fetchFn, version: "0.1.0", remotes: () => ({}) })).toBe("");
+  });
+
+  it("auto-updates in the background instead of the notice by default, once an hour per release", async () => {
+    const home = tmp();
+    const { fetchFn } = server({ "/latest": "v9.0.0" });
+    const store = { get: () => undefined } as unknown as CredentialStore;
+    let now = 1_000_000;
+    let started = 0;
+    const deps = (env: NodeJS.ProcessEnv, startUpdate?: () => void) => ({ store, env, fetch: fetchFn, version: "0.1.0", remotes: () => ({}), now: () => now, startUpdate });
+    const start = () => void started++;
+    const context = (out: string) => (out ? JSON.parse(out).hookSpecificOutput.additionalContext : "");
+
+    // Off through the setting: the notice, and no update.
+    writeSettings({ auto_update: "off" }, { AGENTHUB_HOME: home });
+    expect(context(await notify({ format: "claude-code", event: "session-start" }, deps({ AGENTHUB_HOME: home }, start)))).toContain("agenthub v9.0.0 is available");
+    expect(started).toBe(0);
+
+    // On by default: an update starts and there's no notice.
+    writeSettings({}, { AGENTHUB_HOME: home });
+    expect(context(await notify({ format: "claude-code", event: "session-start" }, deps({ AGENTHUB_HOME: home }, start)))).not.toContain("is available");
+    expect(started).toBe(1);
+    // Another session within the hour doesn't start a second one, and says nothing either.
+    now += 10 * 60e3;
+    expect(context(await notify({ format: "claude-code", event: "session-start" }, deps({ AGENTHUB_HOME: home }, start)))).not.toContain("is available");
+    expect(started).toBe(1);
+    // After an hour (the update failed, say) it tries again; a turn's end counts too, for Roo Code.
+    now += 60 * 60e3;
+    await notify({ format: "roo", event: "stop" }, deps({ AGENTHUB_HOME: home }, start));
+    expect(started).toBe(2);
+    // Never on other events.
+    now += 2 * 3600e3;
+    await notify({ format: "claude-code", event: "prompt" }, deps({ AGENTHUB_HOME: home }, start));
+    expect(started).toBe(2);
+
+    // The environment wins over the setting.
+    expect(context(await notify({ format: "claude-code", event: "session-start" }, deps({ AGENTHUB_HOME: home, AGENTHUB_AUTO_UPDATE: "0" }, start)))).toContain("is available");
+    expect(started).toBe(2);
+    writeSettings({ auto_update: "off" }, { AGENTHUB_HOME: home });
+    expect(context(await notify({ format: "claude-code", event: "session-start" }, deps({ AGENTHUB_HOME: home, AGENTHUB_AUTO_UPDATE: "1" }, start)))).not.toContain("is available");
+    expect(started).toBe(3);
+    // A CLI that can't replace itself (installed with npm) keeps the notice.
+    expect(context(await notify({ format: "claude-code", event: "session-start" }, deps({ AGENTHUB_HOME: home })))).toContain("is available");
+
+    // Up to date: nothing starts.
+    await notify({ format: "claude-code", event: "session-start" }, { ...deps({ AGENTHUB_HOME: tmp() }, start), version: "9.0.0" });
+    expect(started).toBe(3);
   });
 
   it("replaces the binary after checking its checksum and version", async () => {

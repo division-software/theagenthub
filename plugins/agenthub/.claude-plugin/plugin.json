@@ -27,8 +27,8 @@
     "auto_update": {
       "type": "boolean",
       "title": "Keep the agenthub CLI up to date",
-      "description": "Run agenthub update in the background when a session starts and a newer release is out.",
-      "default": false
+      "description": "Let the agenthub CLI update itself in the background when a session starts and a newer release is out. Off stops it in Claude Code sessions; agenthub settings auto-update off stops it in every harness.",
+      "default": true
     },
     "wake_when_idle": {
       "type": "boolean",

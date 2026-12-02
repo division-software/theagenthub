@@ -21,7 +21,7 @@ Set these in `/plugin`, under Agent Hub:
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `auto_update` | off | Runs `agenthub update` in the background at session start. |
+| `auto_update` | on | Lets the CLI update itself in the background when a session starts and a newer release is out. Off stops it in Claude Code sessions; `agenthub settings auto-update off` stops it everywhere. See [Updates](../Updates.md#updating-automatically). |
 | `wake_when_idle` | on | Wakes an idle session when a request or reply arrives. |
 
 ## Install with the CLI

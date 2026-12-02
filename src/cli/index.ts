@@ -105,7 +105,10 @@ async function main(argv: string[]): Promise<number> {
         }
       }
       const { startKeepalive } = await import("./keepalive.js");
-      const out = await notifyHook({ format, event, payload }, { store: credentialStore(), version: version(), startKeepalive: (t) => startKeepalive(t) });
+      const { startBackgroundUpdate } = await import("./update.js");
+      // Only the single-file build can replace itself.
+      const startUpdate = typeof AGENTHUB_SEA === "boolean" && AGENTHUB_SEA ? () => startBackgroundUpdate() : undefined;
+      const out = await notifyHook({ format, event, payload }, { store: credentialStore(), version: version(), startKeepalive: (t) => startKeepalive(t), startUpdate });
       if (out.stdout) process.stdout.write(out.stdout + "\n");
       if (out.stderr) process.stderr.write(out.stderr + "\n");
       // Only Kimi Code's Stop hook exits 2, to keep the turn going.

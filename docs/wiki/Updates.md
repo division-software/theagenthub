@@ -21,7 +21,16 @@ Once a day the session-start hook checks for a newer release and, if there is on
 
 ### Updating automatically
 
-The Claude Code plugin's `auto_update` option (off by default) runs `agenthub update` in the background at every session start, and then skips the notice, since it's updating itself. The log is in the plugin's data folder as `update.log`.
+```sh
+agenthub settings auto-update off   # just the notice; you run agenthub update
+agenthub settings auto-update on    # update by itself (the default)
+```
+
+With auto-update on, which is the default, when a session starts and the once-a-day check finds a newer release, the hook runs `agenthub update` in the background and skips the notice. It works in every harness whose hooks or plugin run `agenthub notify`: Claude Code, Codex, Copilot, OpenCode, pi, Amp, Gemini CLI and the rest. Roo Code has no session-start hook, so there it happens when a task ends. A failed update is tried again an hour later. The log is `update.log` in `~/.config/agenthub/cache`.
+
+It's this machine's setting, for every repo. `AGENTHUB_AUTO_UPDATE=0` (or `1`) wins over it for one shell, and `AGENTHUB_NO_UPDATE_CHECK=1` turns off the check, and auto-update with it. The Claude Code plugin's `auto_update` option is on by default and leaves it to this setting; turning the option off stops it in Claude Code sessions. A CLI without `agenthub settings auto-update` (check with `agenthub settings`) doesn't update itself yet: run `agenthub update` once.
+
+A CLI installed with npm can't replace itself, so it keeps the notice; update it with `npm install -g @theagenthub/cli@latest`.
 
 ## The plugins
 
