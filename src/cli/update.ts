@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, createWriteStream, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, createWriteStream, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -117,6 +117,51 @@ export async function cachedLatest(deps: CheckDeps = {}, timeoutMs = 1500): Prom
     /* read-only home: check again next time */
   }
   return latest;
+}
+
+/** How long a background update that was started holds off another one for the same release. */
+const AUTO_UPDATE_RETRY_MS = 3600e3;
+
+/**
+ * With auto-update on: when a newer release is out (the once-a-day check), calls `start` to update in the
+ * background, at most once an hour for the same release, so sessions starting together don't all download it.
+ * Resolves to true when an update is under way, so the caller skips the "newer version" notice. Never throws.
+ */
+export async function autoUpdate(current: string, start: () => void, deps: CheckDeps = {}): Promise<boolean> {
+  try {
+    const latest = await cachedLatest(deps);
+    if (!latest || compareVersions(latest, current) <= 0) return false;
+    const env = deps.env ?? process.env;
+    const now = (deps.now ?? Date.now)();
+    const file = join(cacheDir(env), "auto-update.json");
+    try {
+      const last = JSON.parse(readFileSync(file, "utf8")) as { at: number; version: string };
+      if (last.version === latest && now - last.at < AUTO_UPDATE_RETRY_MS) return true;
+    } catch {
+      /* none started yet */
+    }
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, JSON.stringify({ at: now, version: latest }));
+    start();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Runs `agenthub update` detached from the hook, logging to update.log in the cache folder. Never throws. */
+export function startBackgroundUpdate(env: NodeJS.ProcessEnv = process.env): void {
+  try {
+    const dir = cacheDir(env);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const log = openSync(join(dir, "update.log"), "w");
+    const child = spawn(process.execPath, ["update"], { detached: true, stdio: ["ignore", log, log], windowsHide: true, env });
+    child.on("error", () => {});
+    child.unref();
+    closeSync(log);
+  } catch {
+    /* stay quiet: the notice comes back next time */
+  }
 }
 
 /** One line for a session-start notice when a newer CLI is out, else "". Never throws. */

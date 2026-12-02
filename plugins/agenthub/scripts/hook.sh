@@ -17,8 +17,6 @@ case "$harness" in claude-code | codex) ;; *) harness=claude-code ;; esac
 mode="${2:-notify}"
 input="$(cat)"
 event="$(printf '%s' "$input" | sed -n 's/.*"hook_event_name"[[:space:]]*:[[:space:]]*"\([A-Za-z]*\)".*/\1/p' | head -n 1)"
-# Claude Code sets CLAUDE_PLUGIN_DATA; Codex sets PLUGIN_DATA (and the CLAUDE_ name too).
-data="${CLAUDE_PLUGIN_DATA:-${PLUGIN_DATA:-${TMPDIR:-/tmp}/agenthub-plugin}}"
 hub="${AGENTHUB_URL:-https://hub.theagenthub.app}"
 
 agenthub=""
@@ -37,16 +35,15 @@ if [ -z "$agenthub" ]; then
   exit 0
 fi
 
-if [ "$event" = SessionStart ]; then
-  case "${CLAUDE_PLUGIN_OPTION_AUTO_UPDATE:-false}" in
-    true | 1)
-      mkdir -p "$data" 2>/dev/null && ("$agenthub" update >"$data/update.log" 2>&1 </dev/null &)
-      # It's updating itself, so there's nothing to tell the agent about.
-      AGENTHUB_NO_UPDATE_CHECK=1
-      export AGENTHUB_NO_UPDATE_CHECK
-      ;;
-  esac
-fi
+# The CLI updates itself in the background when a newer release is out, unless
+# `agenthub settings auto-update off`. Turning off the plugin's auto_update option stops it in
+# this plugin's sessions too. On (the default) leaves it to the CLI's setting.
+case "${CLAUDE_PLUGIN_OPTION_AUTO_UPDATE:-true}" in
+  false | 0)
+    AGENTHUB_AUTO_UPDATE=0
+    export AGENTHUB_AUTO_UPDATE
+    ;;
+esac
 
 if [ "$mode" = wait ]; then
   case "${CLAUDE_PLUGIN_OPTION_WAKE_WHEN_IDLE:-true}" in false | 0) exit 0 ;; esac

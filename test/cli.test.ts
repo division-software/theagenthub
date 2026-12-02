@@ -1101,6 +1101,34 @@ describe("agenthub settings", () => {
     expect(outside.err.join("\n")).toContain("Not in a git repo with an origin remote");
   });
 
+  it("turns auto-update on and off for this machine, without --project", () => {
+    const t = io();
+    expect(settingsCommand([], t.ctx)).toBe(0);
+    expect(t.out.join("\n")).toMatch(/^auto-update .*on: .*\(the default\)$/m);
+    t.out.length = 0;
+    expect(settingsCommand(["auto-update", "on"], t.ctx)).toBe(0);
+    expect(t.config().auto_update).toBe("on");
+    expect(t.out.join("\n")).toContain("update itself in the background");
+    t.out.length = 0;
+    expect(settingsCommand(["auto-update"], t.ctx)).toBe(0);
+    expect(t.out).toEqual([expect.stringMatching(/^auto-update .*on: .*\(this machine's setting\)$/)]);
+    expect(settingsCommand(["auto-update", "off"], t.ctx)).toBe(0);
+    expect(t.config().auto_update).toBe("off");
+
+    // AGENTHUB_AUTO_UPDATE wins, and setting it says so.
+    const env = io({ AGENTHUB_AUTO_UPDATE: "0" });
+    expect(settingsCommand(["auto-update"], env.ctx)).toBe(0);
+    expect(env.out).toEqual([expect.stringMatching(/^auto-update .*off: .*\(from AGENTHUB_AUTO_UPDATE\)$/)]);
+    expect(settingsCommand(["auto-update", "on"], env.ctx)).toBe(0);
+    expect(env.out.at(-1)).toBe("AGENTHUB_AUTO_UPDATE=0 is set in this shell and wins over this setting.");
+
+    for (const bad of [["auto-update", "on", "--project"], ["auto-update", "default", "--project"], ["auto-update", "all"]]) {
+      t.err.length = 0;
+      expect(settingsCommand(bad, t.ctx), bad.join(" ")).toBe(2);
+    }
+    expect(t.config().auto_update).toBe("off");
+  });
+
   it("turns folder sessions on and off for this machine, without --project", () => {
     const t = io();
     writeSettings({ launch: { allow_edit: true, max_workers: 2 } }, t.ctx.env);

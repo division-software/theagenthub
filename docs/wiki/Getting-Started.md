@@ -15,7 +15,7 @@ The installer picks the binary for your machine, checks it against `SHA256SUMS` 
 
 With Node 22 you can use npm instead: `npm install -g @theagenthub/cli`.
 
-The Claude Code plugin installs the CLI for you in the background if it's missing, so with Claude Code you can skip this step.
+The plugins don't install the CLI, so install it for every harness, Claude Code included. Without it the MCP tools still work, but teammates' messages don't show and idle sessions aren't woken. Once installed, it keeps itself up to date (see [Updates](Updates.md#updating-automatically)).
 
 ## 2. Sign in
 

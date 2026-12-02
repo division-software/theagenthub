@@ -21,6 +21,8 @@ export interface CliSettings {
   directives?: "on" | "off";
   /** Per-project overrides of `directives`, by `projectKey(origin)` (`agenthub settings directives … --project`). */
   directives_projects?: Record<string, "on" | "off">;
+  /** Whether this machine's CLI updates itself in the background when a newer release is out (`agenthub settings auto-update`). */
+  auto_update?: "on" | "off";
   /**
    * This machine's limits for `agenthub launcher` workers. `allow_folders`: workers may run in any folder the
    * orchestrator names, not only in a worktree (`agenthub settings folder-sessions`).
@@ -75,6 +77,17 @@ export function directivesSetting(env: NodeJS.ProcessEnv, origin?: string): { on
     : settings.directives ? [settings.directives, "user" as const]
     : ["on", "default" as const];
   return { on: !["0", "false", "off", "no"].includes(raw.trim().toLowerCase()), from };
+}
+
+/**
+ * Whether this machine's CLI updates itself in the background, and where that comes from: AGENTHUB_AUTO_UPDATE
+ * (0/off/false/no turns it off, anything else on), else this machine's setting, else on. It's this machine's, never a repo's.
+ */
+export function autoUpdateSetting(env: NodeJS.ProcessEnv): { on: boolean; from: "env" | "machine" | "default" } {
+  const raw = env.AGENTHUB_AUTO_UPDATE?.trim().toLowerCase();
+  if (raw) return { on: !["0", "off", "false", "no"].includes(raw), from: "env" };
+  const s = readSettings(env).auto_update;
+  return s ? { on: s === "on", from: "machine" } : { on: true, from: "default" };
 }
 
 /** A repo's remote as `host/owner/repo`, the same for its SSH and HTTPS URLs. */

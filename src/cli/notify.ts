@@ -9,8 +9,8 @@ import { rememberCheckout, repoRoot } from "./checkouts.js";
 import type { CredentialStore } from "./credentials.js";
 import { cacheDir } from "./paths.js";
 import { accessToken, type Fetch } from "./session.js";
-import { autojoinSetting, hubUrl } from "./settings.js";
-import { updateNotice } from "./update.js";
+import { autojoinSetting, autoUpdateSetting, hubUrl } from "./settings.js";
+import { autoUpdate, updateNotice, type CheckDeps } from "./update.js";
 import { kimiWakeable, startKimiWaiter } from "./kimi.js";
 import { parentChain, stopKeepalive, type KeepaliveTarget } from "./keepalive.js";
 import { actMode, addPending, continueNotice, directivesOn, formatDirectives, mergeInbox, noteDelivered, releaseWaiter, takeDelivered, takePending, wakeMode } from "./wait.js";
@@ -62,6 +62,11 @@ export interface NotifyDeps {
   cwd?: string;
   /** This CLI's version. With it, the session-start notice says when a newer one is out. */
   version?: string | undefined;
+  /**
+   * Starts `agenthub update` in the background, for `agenthub settings auto-update on`. The single-file CLI passes
+   * it; a CLI installed with npm can't replace itself, so it gets the notice instead.
+   */
+  startUpdate?: (() => void) | undefined;
   /** Overridable for tests; defaults to running git. */
   remotes?: (cwd: string) => { origin?: string | undefined; upstream?: string | undefined };
   /** The repo root a session runs in, for the launcher's list of checkouts. Overridable for tests. */
@@ -111,16 +116,24 @@ export async function notify(opts: NotifyOptions, deps: NotifyDeps): Promise<str
 export async function notifyHook(opts: NotifyOptions, deps: NotifyDeps): Promise<HookOutput> {
   try {
     const event = opts.event ?? HOOK_EVENTS[String(opts.payload?.hook_event_name ?? "")] ?? "post-tool";
-    const update =
-      event === "session-start" && deps.version
-        ? updateNotice(deps.version, { env: deps.env ?? process.env, fetch: deps.fetch ?? fetch, ...(deps.now ? { now: deps.now } : {}) })
-        : Promise.resolve("");
+    const update = deps.version ? versionLine(event, deps.version, deps) : Promise.resolve("");
     const [text, notice] = await Promise.all([run(opts, event, deps).catch(() => ""), update.catch(() => "")]);
     if (typeof text === "object") return text;
     return { stdout: render(opts.format, event, [text, notice].filter(Boolean).join("\n")) };
   } catch {
     return { stdout: "" };
   }
+}
+
+/**
+ * The session-start line about a newer CLI, or "". With auto-update on, a newer release is installed in the
+ * background instead, at session start and at a turn's end (Roo Code's only hook), and there's no line.
+ */
+async function versionLine(event: NotifyEvent, version: string, deps: NotifyDeps): Promise<string> {
+  if (event !== "session-start" && event !== "stop") return "";
+  const check: CheckDeps = { env: deps.env ?? process.env, fetch: deps.fetch ?? fetch, ...(deps.now ? { now: deps.now } : {}) };
+  if (deps.startUpdate && autoUpdateSetting(check.env!).on && (await autoUpdate(version, deps.startUpdate, check))) return "";
+  return event === "session-start" ? updateNotice(version, check) : "";
 }
 
 /**

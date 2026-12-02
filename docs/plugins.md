@@ -26,7 +26,7 @@ The sources live here, in [`plugins/`](../plugins/). Each release builds them in
   - It finds `agenthub` (on `PATH`, else `~/.local/bin`) and passes the hook's JSON to `agenthub notify --format <harness> --plugin`.
   - If `agenthub` is missing, the SessionStart notice says so and points at the install page. The script downloads and installs nothing, and reads no harness settings, since the Claude plugin directory flags both.
   - `hook.sh claude-code wait` is a second Stop hook with `asyncRewake`: it runs `agenthub wait --plugin`, and passes on its exit 2 (and the summaries) only when it printed something, so a CLI too old to know `wait` never wakes the session. Claude Code's `wake_when_idle` option turns it off.
-  - With Claude Code's `auto_update` option on (it's off by default), the SessionStart hook runs `agenthub update` in the background.
+  - `agenthub notify` updates the CLI in the background when a newer release is out, unless `agenthub settings auto-update off`. With Claude Code's `auto_update` option off (it's on by default), the script sets `AGENTHUB_AUTO_UPDATE=0` to stop it in that plugin's sessions.
   - If `agenthub hooks install <harness>` already put hooks in that harness's settings, `--plugin` makes notify and wait do nothing, so notices don't show twice. The CLI checks this, not the script. The session-start notice says how to remove the old ones.
   - Windows needs Git for Windows, since the hooks run through `sh`.
 - **`skills/agenthub/SKILL.md`**: the instructions from the README, so users don't paste them into `CLAUDE.md` or `AGENTS.md`.

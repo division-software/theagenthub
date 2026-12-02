@@ -1,12 +1,12 @@
 /**
  * `agenthub settings`: shows and sets the machine's Agent Hub settings in config.json (waking, what a woken agent
  * does, joining at session start, and directives), for every repo or with --project for the repo you're in; and
- * whether this machine's launcher allows folder sessions, which has no --project.
+ * whether this machine's CLI updates itself and its launcher allows folder sessions, which have no --project.
  * `agenthub wake`, `agenthub autojoin` and `agenthub directives` forward here for one more release.
  */
 import { commandHelp } from "./help.js";
 import { actSetting, wakeSetting } from "./wait.js";
-import { autojoinSetting, directivesSetting, projectKey, readSettings, writeSettings, type CliSettings, type WakeSetting } from "./settings.js";
+import { autoUpdateSetting, autojoinSetting, directivesSetting, projectKey, readSettings, writeSettings, type CliSettings, type WakeSetting } from "./settings.js";
 
 export interface SettingsIO {
   env: NodeJS.ProcessEnv;
@@ -94,6 +94,21 @@ const SETTINGS: Record<string, Setting> = {
         ? `Your sessions will take your own instructions from your orchestrator ${where}.`
         : `Your sessions will leave directives queued ${where}; they expire after a day.`,
   },
+  "auto-update": {
+    values: ["on", "off"],
+    envName: "AGENTHUB_AUTO_UPDATE",
+    current: (env) => {
+      const s = autoUpdateSetting(env);
+      return { value: s.on ? "on" : "off", from: s.from };
+    },
+    set: (s, v) => ({ ...s, auto_update: v as "on" | "off" }),
+    describe: (v) =>
+      v === "on" ? "on: this CLI updates itself in the background when a newer release is out" : "off: a session-start line says when a newer release is out; agenthub update installs it",
+    done: (v) =>
+      v === "on"
+        ? "This CLI will update itself in the background when a session starts and a newer release is out, in every harness that runs agenthub notify (the default). The log is update.log in ~/.config/agenthub/cache. A CLI installed with npm can't replace itself: update it with npm install -g @theagenthub/cli@latest."
+        : "This CLI won't update itself. A session-start line says when a newer release is out; agenthub update installs it.",
+  },
   "folder-sessions": {
     values: ["on", "off"],
     current: (env) => {
@@ -155,6 +170,7 @@ export function settingsCommand(argv: string[], io: SettingsIO): number {
     if (perProject) return usage(io);
     writeSettings(s.set(settings, value), io.env);
     io.out(s.done(value, ""));
+    if (s.envName && io.env[s.envName] !== undefined) io.out(`${s.envName}=${io.env[s.envName]} is set in this shell and wins over this setting.`);
     return 0;
   }
   if (perProject) {
