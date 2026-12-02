@@ -133,6 +133,7 @@ These apply whatever the orchestrator asks. Set them under `launch` in `~/.confi
 | `allow_folders` | `false` | Lets your orchestrator start workers in a folder. Set it with `agenthub settings folder-sessions on|off` (see [Folder sessions](#folder-sessions)). |
 | `max_workers` | `3` (at most 10) | How many workers run at once on this machine |
 | `workspace` | `~/.config/agenthub/worktrees` | Where worktrees go |
+| `remote_control` | `true` | Turns on [Remote Control](https://code.claude.com/docs/en/remote-control) for each Claude Code worker, named after its project (or folder) and agent name, such as `shop w-172f9954`, so you find it in the Claude app and on claude.ai/code. You can follow it there and answer its permission prompts from your phone, as well as through your orchestrator; whichever answers first counts, and a prompt answered in the app is taken off your orchestrator's list. The launcher prints each worker's link. `false` leaves it off. It needs a Claude Code version with Remote Control, signed in with a claude.ai account; if Remote Control can't start, the worker runs on without it and the launcher prints why. |
 | `share_activity` | `true` | Sends each worker's [recent activity](Orchestrator.md#what-a-worker-has-been-doing) (what it said, commands, edited files) to the hub for your orchestrator's `worker_status`. `false` keeps it on this machine; the state and last reply still go. |
 
 Restart `agenthub launcher` after changing them.
