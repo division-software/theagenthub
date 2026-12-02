@@ -58,4 +58,4 @@ The CLI calls `git` only to read the remotes and the current branch. Without it,
 
 ## CI and headless agents
 
-A CI job has no browser to sign in with. A project admin creates a bot client with `create_bot`, and the job gets tokens with the client-credentials grant. See [Bots for CI](../../README.md#bots-for-ci-and-headless-agents).
+A CI job has no browser to sign in with. A project admin creates a bot client with `create_bot`, and the job gets tokens with the client-credentials grant. See [Bots for CI](../hub-reference.md#bots-for-ci-and-headless-agents).
