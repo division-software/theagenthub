@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CredentialStore } from "./credentials.js";
+import { withFileLock, writeFileAtomic } from "./files.js";
 import { cacheDir } from "./paths.js";
 import { formatInbox, gitRemotes, hookAgentName, inSubagent, onHub, payloadCwd, sessionKey, type InboxResponse } from "./notify.js";
 import { accessToken, type Fetch } from "./session.js";
@@ -149,28 +150,56 @@ function deliveredFile(env: NodeJS.ProcessEnv, key: string): string {
   return join(cacheDir(env), `delivered-${key}.json`);
 }
 
+interface Delivered {
+  id: string;
+  /** When the session got it, epoch ms. */
+  at: number;
+  /** The answer, once its turn ended, until the hub has it. */
+  reply?: string;
+}
+
+function readDelivered(env: NodeJS.ProcessEnv, key: string): Delivered[] {
+  try {
+    const list = JSON.parse(readFileSync(deliveredFile(env, key), "utf8")) as unknown;
+    // Older CLIs kept only the ids.
+    return Array.isArray(list) ? list.flatMap((x) => (typeof x === "string" ? [{ id: x, at: 0 }] : typeof x?.id === "string" ? [x as Delivered] : [])) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Changes the list under a lock: a session's Stop hook and its waiter run at the same time. Returns the new one. */
+function changeDelivered(env: NodeJS.ProcessEnv, key: string, change: (list: Delivered[]) => Delivered[]): Delivered[] {
+  const file = deliveredFile(env, key);
+  return withFileLock(file.replace(/json$/, "lock"), () => {
+    const list = change(readDelivered(env, key));
+    if (list.length) writeFileAtomic(file, JSON.stringify(list), 0o600);
+    else rmSync(file, { force: true });
+    return list;
+  });
+}
+
 /** Notes directives handed to the session, so the turn's end can answer them if the agent didn't. */
-export function noteDelivered(env: NodeJS.ProcessEnv, key: string, list: InboxResponse["directives"]): void {
+export function noteDelivered(env: NodeJS.ProcessEnv, key: string, list: InboxResponse["directives"], now = Date.now()): void {
   if (!list?.length) return;
   try {
-    const file = deliveredFile(env, key);
-    const ids = new Set([...takeDelivered(env, key, false), ...list.map((d) => d.id)]);
-    mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
-    writeFileSync(file, JSON.stringify([...ids]));
+    const ids = new Set(list.map((d) => d.id));
+    changeDelivered(env, key, (before) => [...before.filter((d) => !ids.has(d.id)), ...[...ids].map((id) => ({ id, at: now }))]);
   } catch {
     /* the agent can still answer with reply_directive */
   }
 }
 
-/** The directives handed to the session since the last turn ended, and forgets them (unless `clear` is false). */
-export function takeDelivered(env: NodeJS.ProcessEnv, key: string, clear = true): string[] {
-  const file = deliveredFile(env, key);
-  try {
-    const ids = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    if (clear) rmSync(file, { force: true });
-    return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
+/**
+ * Sends the answers to delivered directives. `ended` is a turn that just ended: its reply answers the directives the
+ * session got before that, not one its waiter took since. `post` says whether the hub is done with an answer; the
+ * others are kept, with their own reply, for the next hook.
+ */
+export async function answerDelivered(env: NodeJS.ProcessEnv, key: string, ended: { reply: string; at: number } | undefined, post: (id: string, reply: string) => Promise<boolean>): Promise<void> {
+  if (!readDelivered(env, key).length) return;
+  const list = ended ? changeDelivered(env, key, (all) => all.map((d) => (d.reply === undefined && d.at <= ended.at ? { ...d, reply: ended.reply } : d))) : readDelivered(env, key);
+  for (const { id, reply } of list) {
+    if (reply !== undefined && (await post(id, reply))) changeDelivered(env, key, (all) => all.filter((d) => d.id !== id));
   }
 }
 
@@ -318,7 +347,7 @@ export async function wait(opts: WaitOptions, deps: WaitDeps): Promise<WaitResul
             if (data.directives?.length && holds()) {
               const all = mergeInbox(takePending(env, key), data);
               const rest = formatInbox(all);
-              noteDelivered(env, key, all.directives);
+              noteDelivered(env, key, all.directives, now());
               return { code: 2, text: [formatDirectives(all.directives), rest && `${rest}\n${wokenNotice(act)}`].filter(Boolean).join("\n") };
             }
             if (wakes && holds()) return { code: 2, text: `${formatInbox(mergeInbox(takePending(env, key), data))}\n${wokenNotice(act)}` };

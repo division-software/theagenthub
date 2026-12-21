@@ -359,7 +359,7 @@ describe("agenthub wait", () => {
     const now = new Date();
     const agent = (await store.listAgentsByUser(bob.id)).find((a) => a.name === "noticed")!;
     await store.insertDirective({ id: id2, userId: bob.id, projectKey: agent.projectKey, agentName: "noticed", via: "hooks", text: "Then push the branch.", state: "queued", createdAt: now, updatedAt: now, expiresAt: new Date(now.getTime() + 3600e3) });
-    const stop = await notify({ format: "codex", event: "stop", payload: { last_assistant_message: "Rebased on main; fixed 3 conflicts." } }, { store: deps.store, env: { ...deps.env, AGENTHUB_WAKE: "0" }, remotes: deps.remotes });
+    const stop = await notify({ format: "codex", event: "stop", payload: { last_assistant_message: "Rebased on main; fixed 3 conflicts." } }, { store: deps.store, env: { ...deps.env, AGENTHUB_WAKE: "0" }, remotes: deps.remotes, now: later });
     expect(JSON.parse(stop)).toMatchObject({ decision: "block" });
     expect(JSON.parse(stop).reason).toContain("Then push the branch.");
     // That turn's end answered the one handed over before it, with the turn's last reply; not the one it just handed
@@ -368,7 +368,7 @@ describe("agenthub wait", () => {
     expect((await store.getDirective(id2))?.state).toBe("delivered");
     // An answer the agent gave itself with reply_directive stays, whatever the turn's last reply says.
     await launchers.replyDirective(agent, id2, "Pushed agenthub/rebase.");
-    await notify({ format: "codex", event: "stop", payload: { last_assistant_message: "All done." } }, { store: deps.store, env: { ...deps.env, AGENTHUB_WAKE: "0" }, remotes: deps.remotes });
+    await notify({ format: "codex", event: "stop", payload: { last_assistant_message: "All done." } }, { store: deps.store, env: { ...deps.env, AGENTHUB_WAKE: "0" }, remotes: deps.remotes, now: later });
     expect(await store.getDirective(id2)).toMatchObject({ state: "done", reply: "Pushed agenthub/rebase." });
   });
 

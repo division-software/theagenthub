@@ -13,7 +13,7 @@ import { autojoinSetting, autoUpdateSetting, hubUrl, settingsProblem } from "./s
 import { autoUpdate, updateNotice, type CheckDeps } from "./update.js";
 import { kimiWakeable, startKimiWaiter } from "./kimi.js";
 import { parentChain, stopKeepalive, type KeepaliveTarget } from "./keepalive.js";
-import { actMode, addPending, continueNotice, directivesOn, formatDirectives, mergeInbox, noteDelivered, releaseWaiter, takeDelivered, takePending, wakeMode } from "./wait.js";
+import { actMode, addPending, answerDelivered, continueNotice, directivesOn, formatDirectives, mergeInbox, noteDelivered, releaseWaiter, takePending, wakeMode } from "./wait.js";
 
 /**
  * `agenthub notify`: called by harness hooks at session start, prompt submit and
@@ -59,6 +59,8 @@ export interface NotifyDeps {
   env?: NodeJS.ProcessEnv;
   fetch?: Fetch;
   now?: () => number;
+  /** When this hook's process started, epoch ms: when the turn ended, for a Stop hook. Defaults to `now`. */
+  startedAt?: number;
   cwd?: string;
   /** This CLI's version. With it, the session-start notice says when a newer one is out. */
   version?: string | undefined;
@@ -195,6 +197,7 @@ export function payloadCwd(payload: Record<string, unknown> | undefined): string
 async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): Promise<string | HookOutput> {
   const env = deps.env ?? process.env;
   const now = deps.now ?? Date.now;
+  const startedAt = deps.startedAt ?? now();
   const fetchFn = deps.fetch ?? fetch;
   const cwd = payloadCwd(opts.payload) ?? deps.cwd ?? process.cwd();
   const out = (text: string) => text;
@@ -245,13 +248,13 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): P
 
   // The turn ended: directives handed to the session before it get the turn's last reply as their answer, unless the
   // agent answered them itself with reply_directive (the hub keeps that answer). Before the inbox read below, which may
-  // hand over new ones for the next turn.
+  // hand over new ones for the next turn. An answer the hub couldn't take goes with a later hook.
   const lastReply = [opts.payload?.last_assistant_message, opts.payload?.["last-assistant-message"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
-  if (event === "stop" && lastReply) {
-    for (const id of takeDelivered(env, throttleKey)) {
-      await fetchFn(`${hub}/api/directive-reply`, { method: "POST", headers, body: JSON.stringify({ ...who, directive_id: id, reply: lastReply, at_turn_end: true }), signal }).catch(() => undefined);
-    }
-  }
+  await answerDelivered(env, throttleKey, event === "stop" && lastReply ? { reply: lastReply, at: startedAt } : undefined, async (id, reply) => {
+    const res = await fetchFn(`${hub}/api/directive-reply`, { method: "POST", headers, body: JSON.stringify({ ...who, directive_id: id, reply, at_turn_end: true }), signal }).catch(() => undefined);
+    // Refused for good (it's unknown, or the hub is older) counts as done.
+    return res !== undefined && (res.ok || (res.status < 500 && ![401, 408, 429].includes(res.status)));
+  }).catch(() => undefined);
 
   // Most harnesses can't be woken once idle, but a Stop hook can keep the turn going: if a
   // message came in during the turn, the agent handles it now instead of going idle on it.
@@ -270,7 +273,7 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): P
       if (inbox.directives?.length) {
         const rest = messages ? `${formatInbox(inbox)}\n${continueNotice(actMode(env, origin))}` : "";
         if (!messages) addPending(env, throttleKey, { ...inbox, directives: [] });
-        noteDelivered(env, throttleKey, inbox.directives);
+        noteDelivered(env, throttleKey, inbox.directives, now());
         return block([formatDirectives(inbox.directives), rest].filter(Boolean).join("\n"));
       }
       if (messages) {
@@ -373,7 +376,7 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): P
   const resumed = event === "session-start" && (source === "resume" || source === "compact");
   const handle = wantHandle && inbox.handle ? handleNotice(inbox.agent_id, inbox.handle, agentName!, !resumed) : "";
   if (handle) writeFlag(handleShown);
-  noteDelivered(env, throttleKey, all.directives);
+  noteDelivered(env, throttleKey, all.directives, now());
   return out([handle, formatDirectives(all.directives), standDown ? "" : formatInbox(all), waiting, card].filter(Boolean).join("\n"));
 }
 

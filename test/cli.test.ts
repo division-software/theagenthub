@@ -13,7 +13,7 @@ import { login } from "../src/cli/login.js";
 import { hookAgentName, notify, payloadCwd, sessionKey } from "../src/cli/notify.js";
 import { legacySettings, settingsCommand } from "../src/cli/settings-command.js";
 import { autojoinSetting, autoUpdateSetting, directivesSetting, readSettings, writeSettings } from "../src/cli/settings.js";
-import { claimFile, directivesOn, wakeSetting } from "../src/cli/wait.js";
+import { claimFile, directivesOn, noteDelivered, wakeSetting } from "../src/cli/wait.js";
 import { keepalive, keepaliveFile, stopKeepalive, type KeepaliveTarget } from "../src/cli/keepalive.js";
 import { accessToken } from "../src/cli/session.js";
 import { launchPolicy } from "../src/cli/workers.js";
@@ -573,6 +573,55 @@ describe("agenthub notify against a hub", () => {
     // --agent has an agent_type but no agent_id: it's the main session.
     expect(await run({ hook_event_name: "PostToolUse", agent_type: "reviewer" })).toContain("Run the migration");
     expect(existsSync(claim)).toBe(false);
+  });
+
+  it("answers a directive with the reply of the turn that did it, and tries again when the hub couldn't take it", async () => {
+    const home = tmp();
+    const creds = new FileCredentialStore(home);
+    creds.set({ hub: "http://hub.test", accessToken: "t", accessExpiresAt: FAR, refreshToken: "r" });
+    const env = { AGENTHUB_HOME: home, AGENTHUB_URL: "http://hub.test" };
+    const key = sessionKey("http://hub.test", "git@github.com:acme/shop.git", hookAgentName({ session_id: "S" }, {}));
+    const replies: string[] = [];
+    let status = 200;
+    const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/providers") return Response.json({ providers: [{ canonicalBase: "github.com", remoteAliases: [] }] });
+      if (path === "/api/directive-reply") {
+        const b = JSON.parse(String(init!.body)) as { directive_id: string; reply: string };
+        replies.push(`${b.directive_id}: ${b.reply}`);
+        return Response.json({}, { status });
+      }
+      return Response.json({ agent_id: "a/x", messages: [], events: [] });
+    }) as typeof fetch;
+    let clock = 1_000_000;
+    const stop = (reply: string, startedAt = clock) =>
+      notify({ format: "claude-code", payload: { hook_event_name: "Stop", session_id: "S", last_assistant_message: reply } }, { store: creds, env, fetch: fetchFn, now: () => clock, startedAt, remotes: () => ({ origin: "git@github.com:acme/shop.git" }) });
+    const deliver = (id: string) => noteDelivered(env, key, [{ id, text: "x", sent_at: "" }], clock);
+
+    // Claude Code starts `agenthub wait` with this hook: it may take a queued directive before the hook gets here.
+    const started = clock;
+    clock += 200;
+    deliver("dir_1");
+    await stop("the turn before", started);
+    expect(replies).toEqual([]);
+    // The turn it started ends while the hub is down. The next turn's reply isn't the answer, this one is.
+    clock += 60_000;
+    status = 503;
+    await stop("migrated");
+    status = 200;
+    clock += 60_000;
+    deliver("dir_2");
+    clock += 1000;
+    await stop("second answer");
+    expect(replies).toEqual(["dir_1: migrated", "dir_1: migrated", "dir_2: second answer"]);
+    // Answered once; and a hub that doesn't know the directive isn't asked again.
+    await stop("later");
+    expect(replies).toHaveLength(3);
+    deliver("dir_3");
+    status = 404;
+    await stop("third");
+    await stop("later still");
+    expect(replies.slice(3)).toEqual(["dir_3: third"]);
   });
 
   it("stays silent off the hub, when signed out, and on errors", async () => {
