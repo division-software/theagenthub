@@ -1764,6 +1764,27 @@ describe("worker commands on the hub", () => {
     const back = await svc.register(launcher, { ...box, machineId: machine.id, workers: [w.id, "wk_other"] });
     expect(back.ended).toEqual([w.id]);
   });
+
+  it("keeps a worker ended when a report or a prompt crosses with its end", async () => {
+    const mem = new MemoryStore();
+    const revoked: string[] = [];
+    const svc = new LauncherService({ store: mem, revokeFamily: async (f) => void revoked.push(f) });
+    const launcher = { id: "u1", login: "u1", audience: "launcher" as const, familyId: "fam1" };
+    const { machine } = await svc.register(launcher, { name: "box", os: "linux", harnesses: [], projects: [] });
+    const t = new Date();
+    const w = { id: "wk_x", userId: "u1", machineId: machine.id, folder: "~/notes", agentName: "w-0000000x", harness: "claude-code", level: "edit" as const, state: "working" as const, task: "x", createdAt: t, updatedAt: t };
+    await mem.putWorker({ ...w, state: "stopped" });
+    // Read just before it ended.
+    const stale = () => vi.spyOn(mem, "getWorker").mockResolvedValueOnce({ ...w });
+
+    stale();
+    expect((await svc.workerEvent(launcher, machine.id, { workerId: "wk_x", state: "idle" })).state).toBe("stopped"); // so its launcher ends it
+    expect((await mem.getWorker("wk_x"))?.state).toBe("stopped");
+    stale();
+    await expect(svc.requestApproval(launcher, machine.id, { workerId: "wk_x", tool: "Bash", summary: "make" })).rejects.toThrow("runs no worker");
+    expect((await mem.getWorker("wk_x"))?.state).toBe("stopped");
+    expect(await mem.pendingApprovals("u1")).toEqual([]);
+  });
 });
 
 describe("folder sessions for the dashboard", () => {

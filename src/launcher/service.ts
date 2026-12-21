@@ -231,8 +231,7 @@ export class LauncherService {
     for (const w of await this.o.store.listMachineWorkers(machine.id)) {
       if (!ACTIVE.includes(w.state) && running.has(w.id)) ended.push(w.id);
       if (!ACTIVE.includes(w.state) || running.has(w.id) || pending.has(w.id)) continue;
-      await this.o.store.putWorker({ ...w, state: "stopped", error: w.error ?? "its launcher no longer runs it", updatedAt: this.now() });
-      await this.ended(w, "stopped");
+      await this.end(w, "stopped", w.error ?? "its launcher no longer runs it");
     }
     return ended;
   }
@@ -480,14 +479,14 @@ export class LauncherService {
       throw new LauncherError("INVALID_REQUEST", "state is working, waiting_approval, idle, stopped or failed");
     }
     if (worker.state === "stopped" || worker.state === "failed") return worker;
-    const next: Worker = {
-      ...worker,
-      state: e.state,
-      ...(typeof e.reply === "string" ? { reply: e.reply.slice(0, MAX_REPLY) } : {}),
-      ...(typeof e.error === "string" ? { error: clean(e.error, 500) } : {}),
-      updatedAt: this.now(),
-    };
-    await this.o.store.putWorker(next);
+    const next = await this.o.store.updateWorker(
+      worker.id,
+      ACTIVE,
+      { state: e.state, ...(typeof e.reply === "string" ? { reply: e.reply.slice(0, MAX_REPLY) } : {}), ...(typeof e.error === "string" ? { error: clean(e.error, 500) } : {}) },
+      this.now(),
+    );
+    // It ended meanwhile: its launcher hears that instead, and stops it.
+    if (!next) return (await this.o.store.getWorker(worker.id)) ?? { ...worker, state: "stopped" };
     // A turn ends on the move into idle; another idle report is the same turn.
     if (e.state === "idle" && worker.state !== "idle") await this.logEvent(next, "replied");
     if (e.state === "stopped" || e.state === "failed") await this.ended(next, e.state);
@@ -510,6 +509,11 @@ export class LauncherService {
     if (pending.some((c) => c.kind === "stop" && c.workerId === worker.id)) return;
     await this.command(worker, "stop", STOP_TTL_MS, { mode: "graceful" });
     await this.o.store.audit({ actorUserId: worker.userId, action: "worker.stop.auto", target: worker.id, ...(worker.projectKey ? { projectKey: worker.projectKey } : {}), at: this.now() });
+  }
+
+  /** Marks a running worker ended, unless it already is: of two ends that cross, only the first counts. */
+  private async end(w: Worker, how: "stopped" | "failed", error: string, from: readonly WorkerState[] = ACTIVE): Promise<void> {
+    if (await this.o.store.updateWorker(w.id, from, { state: how, error }, this.now())) await this.ended(w, how);
   }
 
   /**
@@ -897,7 +901,11 @@ export class LauncherService {
       deadline: new Date(now.getTime() + APPROVAL_TTL_MS),
     };
     await this.o.store.insertApproval(approval);
-    await this.o.store.putWorker({ ...worker, state: "waiting_approval", updatedAt: now });
+    if (!(await this.o.store.updateWorker(worker.id, ACTIVE, { state: "waiting_approval" }, now))) {
+      // It ended meanwhile, so nobody is asked.
+      await this.o.store.closeWorkerApprovals(worker.id, now);
+      throw new LauncherError("WORKER_UNKNOWN", `machine ${machine.id} runs no worker ${worker.id}`);
+    }
     await this.logEvent(worker, "needs_approval", approval.id);
     return approval;
   }
@@ -978,15 +986,10 @@ export class LauncherService {
       if (c.kind !== "start" && c.kind !== "stop") continue;
       const w = await this.o.store.getWorker(c.workerId);
       if (c.kind === "stop") {
-        if (!w || !ACTIVE.includes(w.state)) continue;
-        await this.o.store.putWorker({ ...w, state: "stopped", error: w.error ?? "its machine didn't pick up the stop in time", updatedAt: this.now() });
-        await this.ended(w, "stopped");
+        if (w) await this.end(w, "stopped", w.error ?? "its machine didn't pick up the stop in time");
         continue;
       }
-      if (w?.state === "starting") {
-        await this.o.store.putWorker({ ...w, state: "failed", error: "its machine didn't pick up the start in time", updatedAt: this.now() });
-        await this.ended(w, "failed");
-      }
+      if (w) await this.end(w, "failed", "its machine didn't pick up the start in time", ["starting"]);
     }
     await this.o.store.expireDirectives(this.now());
     // An approval nobody answered is no: the launcher hears it, if its own clock hasn't already said so.
@@ -1118,8 +1121,7 @@ export class LauncherService {
     // Its launcher can't report any more, so its workers end here. The launcher stops them when its stream ends.
     for (const w of await this.o.store.listMachineWorkers(machine.id)) {
       if (!ACTIVE.includes(w.state)) continue;
-      await this.o.store.putWorker({ ...w, state: "stopped", error: w.error ?? "its machine was disconnected", updatedAt: this.now() });
-      await this.ended(w, "stopped");
+      await this.end(w, "stopped", w.error ?? "its machine was disconnected");
     }
     return revoked;
   }

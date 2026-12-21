@@ -16,7 +16,7 @@ import {
 } from "../auth/store.js";
 import type { AuditEntry, HubEvent, InboxQuery, Message, MessageCondition, MessagePatch, NewMessage } from "../messages/types.js";
 import { mergeActivity } from "../projects/store.js";
-import type { ActivityEntry, Agent, Approval, ApprovalState, AutoStart, Feedback, Directive, DirectiveState, LauncherCommand, LinkedAccount, Machine, Membership, Project, ProjectNote, RemovedProject, RetiredReason, Store, Traffic, Trigger, TriggerEvent, Worker, WorkerLogEvent } from "../projects/store.js";
+import type { ActivityEntry, Agent, Approval, ApprovalState, AutoStart, Feedback, Directive, DirectiveState, LauncherCommand, LinkedAccount, Machine, Membership, Project, ProjectNote, RemovedProject, RetiredReason, Store, Traffic, Trigger, TriggerEvent, Worker, WorkerState, WorkerLogEvent } from "../projects/store.js";
 import type { Sealer } from "./seal.js";
 
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -395,6 +395,15 @@ export class PgStore implements Store, AuthStore {
   async listAgentDirectives(userId: string, projectKey: string, agentName: string, limit: number): Promise<Directive[]> {
     const { rows } = await this.pool.query("SELECT * FROM directives WHERE user_id = $1 AND project_key = $2 AND agent_name = $3 ORDER BY created_at DESC LIMIT $4", [userId, projectKey, agentName, limit]);
     return rows.map(directiveFromRow);
+  }
+
+  async updateWorker(id: string, from: readonly WorkerState[], patch: Partial<Pick<Worker, "state" | "reply" | "error">>, at: Date): Promise<Worker | undefined> {
+    const r = await this.one(
+      `UPDATE workers SET state = COALESCE($3, state), reply = COALESCE($4, reply), error = COALESCE($5, error), updated_at = $6
+       WHERE id = $1 AND state = ANY($2) RETURNING *`,
+      [id, from, patch.state ?? null, patch.reply ?? null, patch.error ?? null, at],
+    );
+    return r && workerFromRow(r);
   }
 
   async listMachineWorkers(machineId: string): Promise<Worker[]> {

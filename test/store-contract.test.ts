@@ -119,6 +119,22 @@ function contract(name: string, make: () => Promise<Both>) {
       expect((await s.getDirective("dir_4"))?.state).toBe("queued");
     });
 
+    it("changes a worker only from the states given, so of two ends only the first counts", async () => {
+      const u = await s.createUser("cond", t0);
+      await s.putMachine({ id: "m_c", userId: u.id, familyId: "f", name: "box", os: "linux", harnesses: [], projectKeys: [], createdAt: t0, lastSeen: t0 });
+      const w = { id: "wk_c1", userId: u.id, machineId: "m_c", folder: "~/notes", agentName: "w-0000000c", harness: "claude-code", level: "read" as const, state: "working" as const, task: "t", reply: "so far", createdAt: t0, updatedAt: t0 };
+      await s.putWorker(w);
+      const later = new Date(t0.getTime() + 1000);
+      const running = ["starting", "working", "waiting_approval", "idle"] as const;
+      const ends = await Promise.all(["one", "two"].map((error) => s.updateWorker("wk_c1", running, { state: "stopped", error }, later)));
+      expect(ends.filter(Boolean)).toHaveLength(1);
+      const won = ends.find(Boolean)!;
+      expect(won).toMatchObject({ id: "wk_c1", folder: "~/notes", state: "stopped", reply: "so far", updatedAt: later }); // the rest stays
+      expect(await s.updateWorker("wk_c1", running, { state: "idle" }, later)).toBeUndefined();
+      expect(await s.getWorker("wk_c1")).toEqual(won);
+      expect(await s.updateWorker("wk_none", running, { state: "idle" }, later)).toBeUndefined();
+    });
+
     it("keeps the trigger that started a worker", async () => {
       const u = await s.createUser("tom", t0);
       await s.putMachine({ id: "m_t", userId: u.id, familyId: "f", name: "box", os: "linux", harnesses: [], projectKeys: [], createdAt: t0, lastSeen: t0 });

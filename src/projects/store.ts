@@ -398,6 +398,8 @@ export interface Store {
 
   getWorker(id: string): Promise<Worker | undefined>;
   putWorker(w: Worker): Promise<void>;
+  /** Changes a worker that's in one of the states `from`, at once: undefined, and no change, when it isn't. */
+  updateWorker(id: string, from: readonly WorkerState[], patch: Partial<Pick<Worker, "state" | "reply" | "error">>, at: Date): Promise<Worker | undefined>;
   /** A user's workers, newest first, at most `limit`. */
   listWorkers(userId: string, limit: number): Promise<Worker[]>;
   listMachineWorkers(machineId: string): Promise<Worker[]>;
@@ -751,6 +753,12 @@ export class MemoryStore implements Store {
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .slice(0, limit)
       .map((d) => ({ ...d }));
+  }
+  async updateWorker(id: string, from: readonly WorkerState[], patch: Partial<Pick<Worker, "state" | "reply" | "error">>, at: Date) {
+    const w = this.workers.get(id);
+    if (!w || !from.includes(w.state)) return undefined;
+    Object.assign(w, patch, { updatedAt: at });
+    return { ...w };
   }
   async listMachineWorkers(machineId: string) {
     return [...this.workers.values()].filter((w) => w.machineId === machineId).map((w) => ({ ...w }));
