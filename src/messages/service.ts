@@ -4,7 +4,7 @@ import { HANDLE_LEASE_MS } from "../projects/join.js";
 import type { Agent, AgentPatch, Project, Store, User } from "../projects/store.js";
 import { addressMatches } from "../projects/store.js";
 import type { ProviderRegistry } from "../providers/registry.js";
-import { capsOf, cardNudge, describeAgent, lastActiveOf, nudgedCardFields, OFFLINE_MS, ownerOf, presenceOf, type Card, type Presence } from "./card.js";
+import { capsOf, cardNudge, describeAgent, describeChange, lastActiveOf, nudgedCardFields, OFFLINE_MS, ownerOf, presenceOf, type Card, type Presence } from "./card.js";
 import { RateLimiter } from "./rate-limit.js";
 import {
   CLAIMABLE,
@@ -302,7 +302,7 @@ export class MessagingService {
     const next = await this.store.updateAgent(agent.handle, { card: fields });
     if (!next) throw await goneError(this.store, agent.handle);
     const changed = Object.keys(fields).filter((k) => k !== "mute");
-    if (changed.length) await this.event(next, "card_changed", describeAgent(next, `updated ${changed.join(", ")}`));
+    if (changed.length) await this.event(next, "card_changed", describeAgent(next, describeChange(changed)));
     return next;
   }
 
@@ -967,7 +967,10 @@ export class MessagingService {
     return `${total} pending in other projects (${[...names.keys()].join(", ")})`;
   }
 
-  /** The one-line inbox footer on every tool response. Doesn't move cursors. */
+  /**
+   * The one-line inbox footer on every tool response. Doesn't move cursors. It names agents and kinds only: it's the
+   * hub's own voice, so nothing a teammate wrote (a subject, a card's task) goes in it.
+   */
   async footer(agent: Agent): Promise<Footer | undefined> {
     const fresh = (await this.openFor(agent)).filter((m) => m.seq > (agent.messageCursor ?? 0));
     const muted = new Set<string>((agent.card as Card).mute ?? []);
@@ -983,7 +986,7 @@ export class MessagingService {
       const more = fresh.length - shown.length;
       parts.push(`${fresh.length} new: ${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`);
     }
-    if (events.length) parts.push(events.length === 1 ? events[0]!.summary : `${events.length} presence updates`);
+    if (events.length) parts.push(events.length === 1 ? `${events[0]!.agentId} ${EVENT_VERB[events[0]!.kind]}` : `${events.length} presence updates`);
     const text = parts.length ? [`[agenthub] ${parts.join(". ")}. Call check_inbox.`] : [];
     if (missing.length) text.push(`${text.length ? "" : "[agenthub] "}${cardNudge(missing)}`);
     return { new_messages: fresh.length, new_events: events.length, ...(missing.length ? { card_missing: missing } : {}), text: text.join(" ") };
@@ -1173,6 +1176,8 @@ export interface QueueEntry {
   createdAt: Date;
   expiresAt: Date;
 }
+
+const EVENT_VERB: Record<HubEvent["kind"], string> = { agent_joined: "joined", agent_left: "left", card_changed: "updated its card" };
 
 /** Rows from before session keepalives have no last activity; the last sign of life stands in for it, before that moves on. */
 function keepActive(agent: Agent): Pick<AgentPatch, "lastActive"> {
