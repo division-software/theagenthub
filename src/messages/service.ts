@@ -828,8 +828,23 @@ export class MessagingService {
     return { messages: this.filterOpen(raw, { ...a, messageCursor: 0 }), scannedTo: raw.reduce((hi, m) => Math.max(hi, m.seq), afterSeq), full: raw.length >= limit };
   }
 
+  /**
+   * The oldest page of the agent's open messages, and, when that page is full, the next ones it hasn't seen: however
+   * many old messages stay open, a new one always shows.
+   */
   private async openFor(a: Agent): Promise<Message[]> {
-    return this.filterOpen(await this.store.listInbox(a.projectKey, { agentId: a.agentId, owner: ownerOf(a), caps: capsOf(a) }), a);
+    const cursor = a.messageCursor ?? 0;
+    const muted = ((a.card as Card).mute ?? []).includes("fyi");
+    const query = { agentId: a.agentId, owner: ownerOf(a), caps: capsOf(a), broadcastsAfterSeq: muted ? Number.MAX_SAFE_INTEGER : cursor, limit: INBOX_PAGE };
+    let page = await this.store.listInbox(a.projectKey, query);
+    const open = this.filterOpen(page, a);
+    while (page.length >= INBOX_PAGE) {
+      page = await this.store.listInbox(a.projectKey, { ...query, afterSeq: Math.max(page.at(-1)!.seq, cursor) });
+      const fresh = this.filterOpen(page, a);
+      open.push(...fresh);
+      if (fresh.length) break;
+    }
+    return open;
   }
 
   private filterOpen(messages: Message[], a: Agent): Message[] {

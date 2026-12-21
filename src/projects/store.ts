@@ -494,7 +494,7 @@ export interface Store {
   getMessage(id: string): Promise<Message | undefined>;
   /** Applies the patch only if the message still matches the condition; returns the updated message. */
   updateMessage(id: string, cond: MessageCondition, patch: MessagePatch): Promise<Message | undefined>;
-  /** Open messages in the project whose address could match this agent, oldest first. */
+  /** Open messages in the project whose address could match this agent, except its own and its person's, oldest first. */
   listInbox(projectKey: string, q: InboxQuery): Promise<Message[]>;
   /** Open messages this agent sent. */
   listSent(projectKey: string, fromAgentId: string): Promise<Message[]>;
@@ -976,6 +976,7 @@ export class MemoryStore implements Store {
   async listInbox(projectKey: string, q: InboxQuery) {
     return [...this.messages.values()]
       .filter((m) => m.projectKey === projectKey && OPEN_STATUSES.includes(m.status) && addressMatches(m, q) && m.seq > (q.afterSeq ?? 0))
+      .filter((m) => m.fromAgentId !== q.agentId && m.fromAgentId !== `@${q.owner}` && (m.toKind !== "all" || m.seq > (q.broadcastsAfterSeq ?? 0)))
       .sort((a, b) => a.seq - b.seq)
       .slice(0, q.limit ?? 500);
   }

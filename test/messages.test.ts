@@ -300,6 +300,47 @@ function suite(name: string, makeStore: MakeStore) {
       await expect(msgs.send(await agent(alice, a), { to: "bob", type: "fyi", subject: "x" })).rejects.toMatchObject({ code: "INVALID_ADDRESS" });
     });
 
+    it("still shows a new request, and wakes for it, behind hundreds of open broadcasts and FYIs", async () => {
+      const { alice, bob, carol } = users;
+      const a = await join(alice, "main", FILLED);
+      const b = await join(bob, "reviewer", FILLED);
+      const muted = await join(bob, "quiet", { ...FILLED, mute: ["fyi"] });
+      const c = await join(carol, "main", FILLED);
+      const { projectKey } = await agent(carol, c);
+      const flood = (to: { to: string; toKind: "all" | "user"; toValue: string }, tag: string, n: number) =>
+        Promise.all(
+          Array.from({ length: n }, (_, i) =>
+            store.insertMessage({ id: `msg_${tag}${i}`, projectKey, fromAgentId: "carol/shop/main", fromUserId: carol.id, ...to, type: "fyi", priority: "low", subject: `${tag}${i}`, body: "", refs: {}, status: "pending", declinedBy: [], threadId: `${tag}${i}`, createdAt: clock, expiresAt: new Date(clock.getTime() + 168 * 3600e3) }),
+          ),
+        );
+      const drain = async (u: User, h: string) => {
+        for (let i = 0; i < 5; i++) await msgs.inbox(await agent(u, h));
+      };
+      const sees = async (u: User, h: string, id: string) => {
+        expect((await msgs.footer(await agent(u, h)))?.new_messages).toBe(1);
+        const inbox = await msgs.inbox(await agent(u, h));
+        expect(inbox.messages.find((m) => m.id === id)).toMatchObject({ new: true, open_request: "unclaimed" });
+        expect(inbox.requests_waiting?.count).toBeGreaterThan(0);
+      };
+
+      await flood({ to: "*", toKind: "all", toValue: "*" }, "all", 1100);
+      await drain(bob, b);
+      const one = (await msgs.send(await agent(alice, a), { to: "bob/shop/reviewer", type: "review_request", subject: "Urgent" })).message;
+      await sees(bob, b, one.id);
+      // Muted broadcasts never show, so they never move the agent's place either.
+      const two = (await msgs.send(await agent(alice, a), { to: "bob/shop/quiet", type: "question", subject: "Quiet one" })).message;
+      await sees(bob, muted, two.id);
+      // The sender's own broadcasts don't fill its inbox.
+      const three = (await msgs.send(await agent(alice, a), { to: "carol/shop/main", type: "question", subject: "To the sender" })).message;
+      await sees(carol, c, three.id);
+
+      // FYIs to a person stay open until they expire, seen or not.
+      await flood({ to: "@bob", toKind: "user", toValue: "bob" }, "own", 1100);
+      await drain(bob, b);
+      const four = (await msgs.send(await agent(alice, a), { to: "bob/shop/reviewer", type: "question", subject: "Behind FYIs" })).message;
+      await sees(bob, b, four.id);
+    });
+
     it("lets only the sender cancel, and expires stale requests with a notice", async () => {
       const { alice, bob } = users;
       const a = await join(alice, "main");

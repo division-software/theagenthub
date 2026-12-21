@@ -75,6 +75,8 @@ export interface InboxQuery {
   caps: string[];
   /** Only messages after this seq (default: from the start). */
   afterSeq?: number;
+  /** Only broadcasts after this seq (default: all), so the ones an agent has seen don't use up `limit`. */
+  broadcastsAfterSeq?: number;
   /** At most this many, oldest first (default 500). */
   limit?: number;
 }

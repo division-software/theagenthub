@@ -778,13 +778,14 @@ export class PgStore implements Store, AuthStore {
     const { rows } = await this.pool.query(
       `SELECT * FROM messages
        WHERE project_key = $1 AND status IN ('pending', 'claimed')
-         AND (to_kind = 'all'
+         AND from_agent_id <> $2 AND from_agent_id <> '@' || $3
+         AND ((to_kind = 'all' AND seq > $7)
               OR (to_kind = 'agent' AND to_value = $2)
               OR (to_kind = 'user' AND to_value = $3)
               OR (to_kind = 'cap' AND to_value = ANY($4)))
          AND seq > $5
        ORDER BY seq LIMIT $6`,
-      [projectKey, q.agentId, q.owner, q.caps, q.afterSeq ?? 0, q.limit ?? 500],
+      [projectKey, q.agentId, q.owner, q.caps, q.afterSeq ?? 0, q.limit ?? 500, q.broadcastsAfterSeq ?? 0],
     );
     return rows.map((r) => this.messageRow(r));
   }
