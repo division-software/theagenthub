@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { withFileLock, writeFileAtomic } from "./files.js";
 import { configDir } from "./paths.js";
 
 /** What `agenthub login` keeps per hub. The refresh token is the secret that matters. */
@@ -22,7 +23,11 @@ export interface CredentialStore {
 
 const SERVICE = "agenthub";
 
-/** A 0600 JSON file in the config dir. Used where no OS keychain is available, and in tests. */
+/**
+ * A 0600 JSON file in the config dir. Used where no OS keychain is available, and in tests. It holds every sign-in on
+ * the machine (the CLI's and the launcher's), and several processes refresh theirs at once, so a change is made under
+ * a lock and the file is replaced in one step.
+ */
 export class FileCredentialStore implements CredentialStore {
   readonly kind = "file";
   constructor(private readonly dir: string) {}
@@ -36,22 +41,26 @@ export class FileCredentialStore implements CredentialStore {
       return {};
     }
   }
-  private save(all: Record<string, Credentials>) {
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    writeFileSync(this.path, JSON.stringify(all, null, 2), { mode: 0o600 });
-    chmodSync(this.path, 0o600);
+  private change(fn: (all: Record<string, Credentials>) => void) {
+    withFileLock(join(this.dir, "credentials.lock"), () => {
+      const all = this.all();
+      fn(all);
+      if (Object.keys(all).length) writeFileAtomic(this.path, JSON.stringify(all, null, 2), 0o600);
+      else rmSync(this.path, { force: true });
+    });
   }
   get(hub: string) {
     return this.all()[hub];
   }
   set(c: Credentials) {
-    this.save({ ...this.all(), [c.hub]: c });
+    this.change((all) => {
+      all[c.hub] = c;
+    });
   }
   delete(hub: string) {
-    const all = this.all();
-    delete all[hub];
-    if (Object.keys(all).length) this.save(all);
-    else rmSync(this.path, { force: true });
+    this.change((all) => {
+      delete all[hub];
+    });
   }
 }
 
