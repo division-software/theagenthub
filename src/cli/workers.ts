@@ -764,12 +764,7 @@ export class Workers {
     for (const [id, r] of Object.entries(left)) {
       rmSync(this.mcpConfigFile(id), { force: true });
       if (isHarnessProcess(r.pid, r.bin)) {
-        try {
-          process.kill(r.pid, "SIGTERM");
-          n++;
-        } catch {
-          /* gone already */
-        }
+        if (endTree(r.pid, "SIGTERM")) n++;
       }
       if (!r.folder && r.root && r.dir && r.branch) this.cleanup(r.root, r.dir, r.branch, r.startPoint);
     }
@@ -1187,14 +1182,16 @@ export class Workers {
     if ((answer?.state === "stopped" || answer?.state === "failed") && this.running.has(workerId)) await this.stop(workerId, "kill");
   }
 
-  /** Stops a worker: SIGTERM, then SIGKILL after a grace period (at once with `kill`). Unknown workers are reported stopped. */
+  /** Stops a worker and what it started: SIGTERM, then SIGKILL after a grace period (at once with `kill`). Unknown workers are reported stopped. */
   async stop(workerId: string, mode: "graceful" | "kill"): Promise<void> {
     this.seen.add(workerId);
     const run = this.running.get(workerId);
     if (!run) return void (await this.send({ workerId, state: "stopped" }));
     run.stopping = true;
-    run.child.kill(mode === "kill" ? "SIGKILL" : "SIGTERM");
-    if (mode === "graceful") setTimeout(() => this.running.get(workerId) === run && run.child.kill("SIGKILL"), STOP_GRACE_MS).unref();
+    const { pid } = run.child;
+    if (pid === undefined) return;
+    endTree(pid, mode === "kill" ? "SIGKILL" : "SIGTERM");
+    if (mode === "graceful") setTimeout(() => this.running.get(workerId) === run && endTree(pid, "SIGKILL"), STOP_GRACE_MS).unref();
   }
 
   /**
@@ -1238,6 +1235,33 @@ function realDir(dir: string): string {
   } catch {
     return dir;
   }
+}
+
+/**
+ * Signals a worker's process and everything it started, all the way down. A harness may be a wrapper around the real
+ * one (Codex's npm package is), and runs its commands in process groups of their own, so neither the process alone nor
+ * its group would do. Whether the process itself was there; without `ps`, only it is signalled.
+ */
+function endTree(pid: number, signal: "SIGTERM" | "SIGKILL"): boolean {
+  const tree = [pid];
+  try {
+    const children = new Map<number, number[]>();
+    for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid="], { stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).toString("utf8").split("\n")) {
+      const [child, parent] = line.trim().split(/\s+/).map(Number);
+      if (child && parent) children.set(parent, [...(children.get(parent) ?? []), child]);
+    }
+    for (const p of tree) tree.push(...(children.get(p) ?? []));
+  } catch {
+    /* only the process itself */
+  }
+  const [found] = tree.map((p) => {
+    try {
+      return process.kill(p, signal);
+    } catch {
+      return false; // gone already
+    }
+  });
+  return found!;
 }
 
 /** Whether `pid` still runs the harness it was started as, so a reused pid is never killed. */

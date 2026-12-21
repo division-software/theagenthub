@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { HubTokenAuthenticator } from "../src/auth/authenticator.js";
 import { sha256 } from "../src/auth/crypto.js";
 import type { CodeHostAuth } from "../src/auth/codehost.js";
@@ -2781,6 +2781,62 @@ describe("review workers", { timeout: 30_000 }, () => {
     const settings = JSON.parse(review[review.indexOf("--settings") + 1]!) as { pluginConfigs: Record<string, unknown> };
     expect(settings.pluginConfigs["cc-plugin-agents-md@builtin"]).toEqual({ options: { instructionFiles: "claude-md" } });
     expect(claude.args({ level: "read", hub })).not.toContain("--settings");
+  });
+});
+
+describe("what a worker started", { timeout: 30_000 }, () => {
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const until = async (cond: () => boolean) => {
+    for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(cond()).toBe(true);
+  };
+  /** A worker whose harness started a command, in a process group of its own as Codex does; `code` runs after. */
+  const setup = async (code: string) => {
+    const home = mkdtempSync(join(tmpdir(), "agenthub-tree-"));
+    const env = { ...process.env, HOME: home, AGENTHUB_HOME: join(home, ".config", "agenthub") };
+    const folder = join(home, "notes");
+    mkdirSync(folder);
+    const make = () =>
+      new Workers({
+        hub: "http://hub.test",
+        workerToken: async () => undefined,
+        defs: { fake: { bin: process.execPath, input: "stream", args: () => ["-e", `const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", detached: true }); require("node:fs").writeFileSync("pid", String(c.pid)); ${code}`], read: () => undefined } },
+        policy: { ...launchPolicy({}, env), allowFolders: true },
+        env,
+        platform: "linux",
+        report: async (r) => ({ state: r.state }),
+        checkoutFor: () => undefined,
+      });
+    const workers = make();
+    await workers.start({ worker_id: "wk_t", agent_name: "w-00000002", harness: "fake", level: "read", task: "x", folder });
+    const file = join(folder, "pid");
+    await until(() => existsSync(file) && readFileSync(file, "utf8") !== "");
+    const pid = Number(readFileSync(file, "utf8"));
+    expect(alive(pid)).toBe(true);
+    onTestFinished(() => void (alive(pid) && process.kill(pid, "SIGKILL")));
+    return { workers, make, pid };
+  };
+
+  it("ends with it: on kill, on a graceful stop, and when a new launcher tidies up after one that died", async () => {
+    const killed = await setup("setInterval(() => {}, 1000)");
+    await killed.workers.stop("wk_t", "kill");
+    await until(() => !alive(killed.pid));
+
+    // The harness exits at once on SIGTERM without ending what it started.
+    const stopped = await setup(`process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000)`);
+    await stopped.workers.stop("wk_t", "graceful");
+    await until(() => !alive(stopped.pid));
+
+    const left = await setup("setInterval(() => {}, 1000)");
+    expect(left.make().recoverLeftovers()).toBe(1);
+    await until(() => !alive(left.pid));
   });
 });
 
