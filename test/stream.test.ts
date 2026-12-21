@@ -44,9 +44,13 @@ const dev = new DevTokenAuthenticator(
 );
 // Lets a test take a token away while its stream is open.
 const revokedTokens = new Set<string>();
+// Lets a test hold a request's sign-in check, as a slow database does.
+let hold: Promise<void> | undefined;
 const auth: Authenticator = {
-  authenticate: (req: IncomingMessage) =>
-    revokedTokens.has((req.headers.authorization ?? "").slice(7)) ? Promise.resolve(null) : dev.authenticate(req),
+  authenticate: async (req: IncomingMessage) => {
+    await hold;
+    return revokedTokens.has((req.headers.authorization ?? "").slice(7)) ? null : dev.authenticate(req);
+  },
 };
 const joins = new JoinService({
   config,
@@ -203,6 +207,87 @@ describe("inbox stream", () => {
     const t = await open("dev-alice", { project: "github.com/acme/shop", agent_name: "main" });
     streams.closeAll();
     expect(await t.next()).toEqual({ event: "end", data: { reason: "shutdown" } });
+  });
+
+  it("doesn't keep a stream for a client that hung up before it opened", async () => {
+    const before = streams.size;
+    let release!: () => void;
+    hold = new Promise((r) => (release = r));
+    try {
+      // More than one person may hold open, so leaked ones would lock them out.
+      const calls = Array.from({ length: MAX_STREAMS_PER_USER + 1 }, () => {
+        const ac = new AbortController();
+        const call = fetch(`${hub}/api/stream?project=github.com/acme/shop&agent_name=main`, { headers: { Authorization: "Bearer dev-alice" }, signal: ac.signal }).catch(() => undefined);
+        return { ac, call };
+      });
+      await new Promise((r) => setTimeout(r, 100));
+      for (const c of calls) c.ac.abort();
+      await Promise.all(calls.map((c) => c.call));
+      await new Promise((r) => setTimeout(r, 100));
+    } finally {
+      release();
+      hold = undefined;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    expect(streams.size).toBe(before);
+  });
+
+  it("leaves a directive queued, and messages new, when the client hangs up while they're being read", async () => {
+    const a = await joins.join(bob, { remote: "github.com/acme/shop", agentName: "hangup" });
+    await messages.inbox(await messages.agent(bob, a.handle));
+    const agent = (await store.getAgentByHandle(a.handle))!;
+    const now = new Date();
+    const directive = async (id: string) => {
+      await store.insertDirective({ id, userId: bob.id, projectKey: agent.projectKey, agentName: "hangup", via: "hooks", text: "Rebase.", state: "queued", createdAt: now, updatedAt: now, expiresAt: new Date(now.getTime() + 3600e3) });
+      return async () => (await store.getDirective(id))?.state;
+    };
+    const query = { project: "github.com/acme/shop", agent_name: "hangup", directives: "1" };
+    const settle = () => new Promise((r) => setTimeout(r, 150));
+
+    // It hangs up while the hub reads the agent's messages, before anything is taken.
+    const first = await directive("dir_hang1");
+    await messages.send(aliceAgent, { to: "bob/shop/hangup", type: "question", subject: "Still new?" });
+    const listEvents = store.listEvents.bind(store);
+    let s!: Awaited<ReturnType<typeof open>>;
+    const opened = new Promise<void>((ready) => {
+      store.listEvents = async (...q) => {
+        store.listEvents = listEvents;
+        await new Promise((r) => setTimeout(r, 50));
+        s.close();
+        await settle();
+        ready();
+        return listEvents(...q);
+      };
+    });
+    s = await open("dev-bob", query);
+    await opened;
+    await settle();
+    expect(await first()).toBe("queued");
+    expect((await messages.footer((await store.getAgentByHandle(a.handle))!))?.new_messages).toBe(1);
+
+    // It hangs up just after the directive was taken: it goes back.
+    const updateDirective = store.updateDirective.bind(store);
+    const taken = new Promise<void>((ready) => {
+      store.updateDirective = async (...q) => {
+        store.updateDirective = updateDirective;
+        const d = await updateDirective(...q);
+        await new Promise((r) => setTimeout(r, 50));
+        s.close();
+        await settle();
+        ready();
+        return d;
+      };
+    });
+    s = await open("dev-bob", query);
+    await taken;
+    await settle();
+    expect(await first()).toBe("queued");
+
+    // The next one to connect gets it.
+    s = await open("dev-bob", query);
+    expect((await s.next())!.data).toMatchObject({ directives: [{ id: "dir_hang1", text: "Rebase." }] });
+    s.close();
+    await messages.leave((await store.getAgentByHandle(a.handle))!);
   });
 
   it("ends with the reason when the agent leaves", async () => {

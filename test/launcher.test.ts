@@ -1,8 +1,10 @@
 import { createHash, createHmac } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -19,7 +21,7 @@ import { TriggerService } from "../src/launcher/triggers.js";
 import { LauncherStreams } from "../src/launcher/streams.js";
 import { MessagingService } from "../src/messages/service.js";
 import { JoinService } from "../src/projects/join.js";
-import { MemoryStore, type Store, type Worker, type WorkerState } from "../src/projects/store.js";
+import { MemoryStore, type Machine, type Store, type Worker, type WorkerState } from "../src/projects/store.js";
 import { buildConfig } from "../src/providers/config.js";
 import { ProviderRegistry } from "../src/providers/registry.js";
 import { createApp } from "../src/server/app.js";
@@ -1741,6 +1743,24 @@ describe("a worker's activity log", () => {
     // An older launcher sends its last few without numbers: they replace the log, numbered here.
     await svc.workerActivity(launcher, machine.id, w.id, [{ at: t.toISOString(), kind: "said", text: "hi" }]);
     expect((await mem.getWorker(w.id))!.activity).toEqual([{ at: t.toISOString(), kind: "said", text: "hi", n: 1 }]);
+  });
+});
+
+describe("a launcher that hung up before its stream opened", () => {
+  it("doesn't take the place of the machine's open stream", () => {
+    const res = () => Object.assign(new EventEmitter(), { destroyed: false, writeHead: () => undefined, write: vi.fn((_: string) => true), end: vi.fn() });
+    const hub = new LauncherStreams({ launchers: { pending: async () => [] } as unknown as LauncherService, auth: { authenticate: async () => null } });
+    const [user, machine] = [{ id: "u1", login: "u1" }, { id: "m1", name: "box" } as Machine];
+    const live = res();
+    const req = { socket: { destroyed: false } } as IncomingMessage;
+    hub.serve(req, live as unknown as ServerResponse, user, machine);
+    const gone = Object.assign(res(), { destroyed: true });
+    hub.serve(req, gone as unknown as ServerResponse, user, machine);
+    expect(live.end).not.toHaveBeenCalled();
+    expect(gone.write).not.toHaveBeenCalled();
+    expect(hub.size).toBe(1);
+    hub.closeAll();
+    expect(hub.size).toBe(0);
   });
 });
 

@@ -889,8 +889,10 @@ export class MessagingService {
    * Lists open messages and new events, and moves the agent's cursors past them. With `directives` (and `advance`,
    * the default), it also delivers the agent's queued directives. That's opt-in: only a reader that shows them to
    * the session as its user's instruction asks for them, so an older CLI, `check_inbox` or a terminal never takes one.
+   * `stillWanted` says whether the reader is still there: once it isn't, cursors stay and directives go back in the queue.
    */
-  async inbox(agent: Agent, opts: { advance?: boolean; includeSent?: boolean; includeOtherProjects?: boolean; directives?: boolean } = {}): Promise<Inbox> {
+  async inbox(agent: Agent, opts: { advance?: boolean; includeSent?: boolean; includeOtherProjects?: boolean; directives?: boolean; stillWanted?: () => boolean } = {}): Promise<Inbox> {
+    const wanted = opts.stillWanted ?? (() => true);
     const now = this.now();
     const open = await this.openFor(agent);
     const muted = new Set<string>((agent.card as Card).mute ?? []);
@@ -924,17 +926,21 @@ export class MessagingService {
     }
     const digest = opts.includeOtherProjects === false ? undefined : await this.otherProjects(agent);
     if (digest) inbox.other_projects = digest;
-    if (opts.advance !== false && opts.directives === true) {
+    if (opts.advance !== false && opts.directives === true && wanted()) {
       const directives = await this.takeDirectives(agent, now);
       if (directives.length) inbox.directives = directives;
     }
 
-    if (opts.advance !== false) {
+    if (opts.advance !== false && wanted()) {
       const messageCursor = Math.max(agent.messageCursor ?? 0, ...open.map((m) => m.seq));
       const eventCursor = Math.max(agent.eventCursor ?? 0, ...rawEvents.map((e) => e.seq));
       if (messageCursor !== agent.messageCursor || eventCursor !== agent.eventCursor) {
         await this.store.updateAgent(agent.handle, { messageCursor, eventCursor });
       }
+    }
+    if (inbox.directives && !wanted()) {
+      for (const d of inbox.directives) await this.store.updateDirective(d.id, ["delivered"], { state: "queued" }, now);
+      delete inbox.directives;
     }
     return inbox;
   }
