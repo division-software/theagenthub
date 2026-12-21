@@ -52,6 +52,7 @@ describe("canonicalize", () => {
 
   it("rejects path traversal and odd schemes", () => {
     expect(() => registry.canonicalize("https://github.com/acme/../x")).toThrow(CanonicalizeError);
+    expect(() => registry.canonicalize("https://github.com/acme/100%shop")).toThrow(expect.objectContaining({ code: "INVALID_REMOTE" }));
     expect(() => registry.canonicalize("file:///tmp/repo")).toThrow(expect.objectContaining({ code: "INVALID_REMOTE" }));
   });
 

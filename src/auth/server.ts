@@ -949,8 +949,12 @@ export class AuthServer {
       const decoded = Buffer.from(basic, "base64").toString("utf8");
       const i = decoded.indexOf(":");
       if (i > 0) {
-        id = decodeURIComponent(decoded.slice(0, i));
-        secret = decodeURIComponent(decoded.slice(i + 1));
+        try {
+          id = decodeURIComponent(decoded.slice(0, i));
+          secret = decodeURIComponent(decoded.slice(i + 1));
+        } catch {
+          return oauthError(res, 401, "invalid_client", "the client ID and secret in the Authorization header must be URL-encoded");
+        }
       }
     }
     const resource = form.get("resource");
