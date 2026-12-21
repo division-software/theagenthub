@@ -4,7 +4,7 @@ import type { HubConfig } from "../providers/config.js";
 import { CanonicalizeError, type CanonicalProject, type ProviderRegistry } from "../providers/registry.js";
 import type { CodeHostTokens } from "../providers/tokens.js";
 import type { ProviderInstance, RepoInfo } from "../providers/types.js";
-import { ownerOf } from "../messages/card.js";
+import { CardError, MAX_CARD_BYTES, normalizeCard, ownerOf } from "../messages/card.js";
 import { isInvited, type UsernamesOn } from "./invites.js";
 import { allowlisted, decideJoin } from "./policy.js";
 import type { Agent, Project, Store, User } from "./store.js";
@@ -220,6 +220,17 @@ export class JoinService {
     // The agent this join continues: the caller's own, or the one that had this name.
     const kept = self ?? previous;
 
+    // A rejoin is the same session coming back: keep what its card said unless this join says otherwise.
+    let merged = card;
+    if (kept) {
+      try {
+        merged = normalizeCard({ ...kept.card, ...card });
+      } catch (err) {
+        if (!(err instanceof CardError)) throw err;
+        warnings.push(`your card has only what this join gave it: with its earlier fields it would be over the limit of ${MAX_CARD_BYTES} bytes`);
+      }
+    }
+
     const agent: Agent = {
       userId: user.id,
       projectKey: project.key,
@@ -228,8 +239,7 @@ export class JoinService {
       agentId: `${user.login}/${shortName}/${name}`,
       handle: self?.handle ?? newHandle(),
       leaseExpiresAt: new Date(now.getTime() + HANDLE_LEASE_MS),
-      // A rejoin is the same session coming back: keep what its card said unless this join says otherwise.
-      card: kept ? { ...kept.card, ...card } : card,
+      card: merged,
       lastSeen: now,
       // Same agent: keep its place in the inbox and event stream.
       ...(kept ? { eventCursor: kept.eventCursor, messageCursor: kept.messageCursor } : {}),

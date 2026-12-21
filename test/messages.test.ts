@@ -584,6 +584,19 @@ function suite(name: string, makeStore: MakeStore) {
       expect(sent).toBe(120);
       await msgs.send(await agent(bob, b), { to: "alice/shop/s-0", type: "fyi", subject: "still works" });
     });
+
+    it("keeps a card within its limit when a session joins again and again with new fields", async () => {
+      const { alice } = users;
+      const joinWith = async (n: number) => {
+        const r = await joins.join(alice, { remote: SHOP, agentName: "main", card: { task: `t${n}`, [`field_${n}`]: "x".repeat(1500) } });
+        return { ...r, card: (await store.getAgentByHandle(r.handle))!.card };
+      };
+      expect((await joinWith(1)).warnings).toEqual([]);
+      expect(Object.keys((await joinWith(2)).card)).toEqual(["task", "field_1", "field_2"]);
+      const third = await joinWith(3);
+      expect(third.card).toEqual({ task: "t3", field_3: "x".repeat(1500) });
+      expect(third.warnings).toEqual([expect.stringContaining("4096 bytes")]);
+    });
   });
 }
 
