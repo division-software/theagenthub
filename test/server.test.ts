@@ -520,7 +520,7 @@ describe("start_session", () => {
       const over = await client.callTool({ name: "start_session", arguments: { task: "x", folder: `/${"a".repeat(1024)}` } });
       expect(over.isError).toBe(true);
       expect(over.structuredContent).toBeUndefined();
-      expect(JSON.stringify(over.content)).toContain("expected string to have <=1024 characters at folder");
+      expect(JSON.stringify(over.content)).toContain("folder: Too big: expected string to have <=1024 characters");
       await client.close();
     } finally {
       await new Promise<void>((r) => app.close(() => r()));

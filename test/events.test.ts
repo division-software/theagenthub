@@ -5,6 +5,8 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Client as ModernClient, StreamableHTTPClientTransport as ModernTransport } from "@modelcontextprotocol/client";
+import { EventsClientExtension, type EventSubscription } from "@modelcontextprotocol/client/ext/events";
 import { migrate } from "../src/db/migrate.js";
 import { PgStore } from "../src/db/pg-store.js";
 import { Sealer } from "../src/db/seal.js";
@@ -28,9 +30,39 @@ const SKILLS_EXT = "io.modelcontextprotocol/skills";
 const SKILL_FILE = new URL("../plugins/agenthub/skills/agenthub/SKILL.md", import.meta.url);
 const REMOTE = "git@github.com:acme/shop.git";
 
-type Rpc = { result?: Record<string, any>; error?: { code: number; message: string } };
+const PROTOCOL = "2026-07-28";
+const SUBSCRIPTION = "io.modelcontextprotocol/subscriptionId";
+/** The error codes of the events spec (SEP-3415). */
+const INVALID = -32602;
+const NOT_FOUND = -32023;
+const FORBIDDEN = -32024;
+const EXHAUSTED = -32025;
+const UNSUPPORTED = -32026;
+
+/** The headers and `_meta` a 2026-07-28 client sends with every request. */
+function modernRequest(token: string, method: string, params: Record<string, unknown> = {}, id: number | null = 1) {
+  return {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": PROTOCOL,
+      "mcp-method": method,
+      ...(typeof params.name === "string" ? { "mcp-name": params.name } : {}),
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      ...(id === null ? {} : { id }),
+      method,
+      params: { ...params, _meta: { "io.modelcontextprotocol/protocolVersion": PROTOCOL, "io.modelcontextprotocol/clientInfo": { name: "test", version: "0" }, "io.modelcontextprotocol/clientCapabilities": {} } },
+    }),
+  };
+}
+
+type Rpc = { result?: Record<string, any>; error?: { code: number; message: string; data?: Record<string, unknown> } };
 interface Poll {
-  events: Array<{ eventId: string; name: string; timestamp: string; data: Record<string, unknown>; cursor: string }>;
+  events: Array<{ eventId: string; name: string; timestamp: string; data: Record<string, unknown> }>;
   cursor: string;
   truncated: boolean;
   hasMore: boolean;
@@ -50,7 +82,7 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
     const revoked = new Set<string>();
     // Tokens that ran out (as opposed to being revoked): the sign-in is fine, the client just needs a fresh token.
     const lapsed = new Set<string>();
-    const seams = () => (streams as unknown as { o: { maxStreamMs?: number; beforeRegister?: () => Promise<void> } }).o;
+    const seams = () => (streams as unknown as { o: { maxStreamMs?: number; pingMs?: number; beforeRegister?: () => Promise<void> } }).o;
 
     beforeAll(async () => {
       ({ store, feed, alice, bob, done } = await make());
@@ -92,13 +124,26 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       await done();
     });
 
-    const raw = (path: string, token: string, method: string, params?: unknown, id: number | null = 1) =>
-      fetch(base + path, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
-        body: JSON.stringify({ jsonrpc: "2.0", ...(id === null ? {} : { id }), method, ...(params === undefined ? {} : { params }) }),
-      });
-    const rpc = async (path: string, token: string, method: string, params?: unknown) => (await (await raw(path, token, method, params)).json()) as Rpc;
+    const raw = (path: string, token: string, method: string, params?: Record<string, unknown>, id: number | null = 1) => fetch(base + path, modernRequest(token, method, params, id));
+    const rpc = async (path: string, token: string, method: string, params?: Record<string, unknown>) => (await (await raw(path, token, method, params)).json()) as Rpc;
+    /** The same request as a client on the 2025 protocol sends it. */
+    const oldRpc = async (path: string, token: string, method: string, params: Record<string, unknown> = {}) =>
+      (await (
+        await fetch(base + path, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        })
+      ).json()) as Rpc;
+    /** A 2026-07-28 client with the SDK's events extension, as a harness that supports events uses. */
+    async function connectEvents(token: string, path = "/mcp") {
+      const events = new EventsClientExtension();
+      const client = new ModernClient({ name: "test", version: "0" }, { extensions: [events], versionNegotiation: { mode: "auto" } });
+      await client.connect(new ModernTransport(new URL(`${base}${path}`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+      modernClients.push(client);
+      return { client, events };
+    }
+    const modernClients: ModernClient[] = [];
     const poll = async (token: string, params: Record<string, unknown>, path = "/mcp") => {
       const r = await rpc(path, token, "events/poll", params);
       expect(r.error, JSON.stringify(r.error)).toBeUndefined();
@@ -118,13 +163,15 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
     const send = async (from: { c: Client; handle: string }, to: string, subject: string, body = "secret body text") =>
       ((await from.c.callTool({ name: "send_message", arguments: { handle: from.handle, to, type: "question", subject, body } })).structuredContent as { message_id: string });
 
-    it("advertises the events extension in the initialize result", async () => {
-      for (const path of ["/mcp", "/mcp/orchestrator"]) {
-        const token = path === "/mcp" ? "dev-alice" : "dev-alice-orch";
+    it("advertises events to 2026-07-28 clients on both endpoints, and not to 2025 ones, which can't use them", async () => {
+      for (const [path, token] of [["/mcp", "dev-alice"], ["/mcp/orchestrator", "dev-alice-orch"]] as const) {
+        const discovered = await rpc(path, token, "server/discover");
+        expect(discovered.result?.supportedVersions, path).toContain(PROTOCOL);
+        expect(discovered.result?.capabilities.extensions?.[EXT], path).toEqual({});
         const client = await connect(token, path);
-        const caps = client.getServerCapabilities() as Record<string, any>;
-        expect(caps.extensions?.[EXT] ?? caps.experimental?.[EXT], path).toBeDefined();
+        expect((client.getServerCapabilities() as Record<string, any>).extensions?.[EXT], path).toBeUndefined();
         await client.close();
+        expect((await oldRpc(path, token, "events/list")).error?.code).toBe(-32601);
       }
     });
 
@@ -149,6 +196,9 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
 
       const got = (await rpc("/mcp", "dev-alice", "skills/get", { uri })).result as Record<string, any>;
       expect(got.skill).toEqual(skill);
+      // Clients on the 2025 protocol get the same.
+      expect((await oldRpc("/mcp", "dev-alice", "skills/list")).result?.skills).toEqual([skill]);
+      expect((await oldRpc("/mcp", "dev-alice", "skills/get", { uri })).result?.skill).toEqual(skill);
       const missing = await rpc("/mcp", "dev-alice", "skills/get", { uri: "skill://nope/SKILL.md" });
       expect(missing.error?.code).toBe(-32602);
 
@@ -174,17 +224,16 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       expect(orch.map((e) => e.name).sort()).toEqual(["worker_approval_closed", "worker_failed", "worker_needs_approval", "worker_replied", "worker_stopped"]);
     });
 
-    it("answers events/subscribe with an error that webhook delivery isn't offered", async () => {
-      const r = await rpc("/mcp", "dev-alice", "events/subscribe", { name: "directive", arguments: {} });
-      expect(r.error?.message).toContain("webhook delivery isn't offered");
-      expect(r.result).toBeUndefined();
+    it("refuses webhook delivery as unsupported, and an unknown event as not found", async () => {
+      const r = await rpc("/mcp", "dev-alice", "events/subscribe", { name: "directive", arguments: {}, delivery: { url: "https://example.com/hook", secret: "whsec_x" } });
+      expect(r.error).toMatchObject({ code: UNSUPPORTED, data: { feature: "deliveryMode", value: "webhook" } });
+      expect((await rpc("/mcp", "dev-alice", "events/subscribe", { name: "nope" })).error).toMatchObject({ code: NOT_FOUND, data: { kind: "event" } });
     });
 
     it("still serves ordinary MCP calls and ignores unknown events/ methods cleanly", async () => {
-      const r = await rpc("/mcp", "dev-alice", "events/nope");
-      expect(r.error?.code).toBe(-32601);
-      const ping = await rpc("/mcp", "dev-alice", "ping");
-      expect(ping.result).toBeDefined();
+      expect((await rpc("/mcp", "dev-alice", "events/nope")).error?.code).toBe(-32601);
+      expect((await rpc("/mcp", "dev-alice", "tools/list")).result?.tools.length).toBeGreaterThan(10);
+      expect((await oldRpc("/mcp", "dev-alice", "ping")).result).toBeDefined();
     });
 
     it("polls messages after the cursor in order, with hasMore over maxEvents, and never moves the inbox cursor", async () => {
@@ -205,7 +254,6 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       expect(page1.events[0]!).toMatchObject({ name: "message_received", data: { message_id: m1.message_id, kind: "question", from: b.id, subject: "first" } });
       expect(page1.events[0]!.data.project_id).toEqual(expect.any(String));
       expect(Date.parse(page1.events[0]!.timestamp)).not.toBeNaN();
-      expect(page1.cursor).toBe(page1.events[1]!.cursor);
       const page2 = await poll("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: page1.cursor, maxEvents: 2 });
       expect(page2.events.map((e) => e.eventId)).toEqual([m3.message_id]);
       expect(page2.hasMore).toBe(false);
@@ -216,14 +264,21 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       expect(inbox.messages.filter((m) => m.new).map((m) => m.id)).toEqual([m1.message_id, m2.message_id, m3.message_id]);
     });
 
-    it("replays recent messages with maxAgeMs when there is no cursor", async () => {
+    it("starts from now without a cursor, whatever maxAgeMs says, and skips what's older than maxAgeMs with one", async () => {
       const a = await join("dev-alice", `desk${++n}`);
       const b = await join("dev-bob", `bob${n}`);
+      const args = { name: "message_received", arguments: { handle: a.handle } };
+      const start = await poll("dev-alice", { ...args, cursor: null });
       const m = await send(b, a.id, "recent");
-      const none = await poll("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: null });
-      expect(none.events).toEqual([]);
-      const replay = await poll("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: null, maxAgeMs: 60_000 });
-      expect(replay.events.map((e) => e.eventId)).toEqual([m.message_id]);
+      expect((await poll("dev-alice", { ...args, cursor: null, maxAgeMs: 60_000 })).events).toEqual([]);
+      const whole = await poll("dev-alice", { ...args, cursor: start.cursor, maxAgeMs: 60_000 });
+      expect(whole.events.map((e) => e.eventId)).toEqual([m.message_id]);
+      expect(whole.truncated).toBe(false);
+      await new Promise((r) => setTimeout(r, 30));
+      const skipped = await poll("dev-alice", { ...args, cursor: start.cursor, maxAgeMs: 1 });
+      expect(skipped.events).toEqual([]);
+      expect(skipped.truncated).toBe(true);
+      expect((await poll("dev-alice", { ...args, cursor: skipped.cursor })).events).toEqual([]);
     });
 
     it("polls queued directives for the agent, with ids only", async () => {
@@ -244,19 +299,20 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
 
     it("refuses another person's handle, a retired handle, bad params and bad cursors", async () => {
       const a = await join("dev-alice", `desk${++n}`);
-      const p = (token: string, params: unknown, path = "/mcp") => rpc(path, token, "events/poll", params);
-      expect((await p("dev-bob", { name: "message_received", arguments: { handle: a.handle }, cursor: null })).error?.code).toBe(-32602);
-      expect((await p("dev-alice", { name: "message_received", arguments: {}, cursor: null })).error?.code).toBe(-32602);
-      expect((await p("dev-alice", { name: "nope", arguments: { handle: a.handle }, cursor: null })).error?.code).toBe(-32602);
-      expect((await p("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: "not a cursor!" })).error?.code).toBe(-32602);
+      const code = async (token: string, params: Record<string, unknown>, path = "/mcp") => (await rpc(path, token, "events/poll", params)).error?.code;
+      const args = { name: "message_received", arguments: { handle: a.handle }, cursor: null };
+      expect(await code("dev-bob", args)).toBe(FORBIDDEN);
+      expect(await code("dev-alice", { ...args, arguments: { handle: "ah_unknown" } })).toBe(FORBIDDEN);
+      expect(await code("dev-alice", { ...args, arguments: {} })).toBe(INVALID);
+      expect(await code("dev-alice", { ...args, name: "nope" })).toBe(NOT_FOUND);
+      expect(await code("dev-alice", { ...args, cursor: "not a cursor!" })).toBe(INVALID);
       // A cursor of another event kind is not one of this kind's.
       const dirCursor = (await poll("dev-alice", { name: "directive", arguments: { handle: a.handle }, cursor: null })).cursor;
-      expect((await p("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: dirCursor })).error?.code).toBe(-32602);
-      expect((await p("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: null, maxEvents: 0 })).error?.code).toBe(-32602);
-      expect((await p("dev-alice", { name: "worker_replied", arguments: {}, cursor: null })).error?.code).toBe(-32602); // not an agent event
+      expect(await code("dev-alice", { ...args, cursor: dirCursor })).toBe(INVALID);
+      expect(await code("dev-alice", { ...args, maxEvents: 0 })).toBe(INVALID);
+      expect(await code("dev-alice", { name: "worker_replied", arguments: {}, cursor: null })).toBe(NOT_FOUND); // not an agent event
       await a.c.callTool({ name: "leave_project", arguments: { handle: a.handle } });
-      const gone = await p("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: null });
-      expect(gone.error?.code).toBe(-32602);
+      expect(await code("dev-alice", args)).toBe(FORBIDDEN);
     });
 
     it("polls the orchestrator's worker events from the log, leaving out deleted workers and full replies", async () => {
@@ -281,8 +337,6 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       // Bob sees only his own log.
       const bobs = await poll("dev-bob-orch", { name: "worker_replied", cursor: start.cursor }, "/mcp/orchestrator");
       expect(bobs.events).toEqual([]);
-      const recent = await poll("dev-alice-orch", { name: "worker_replied", cursor: null, maxAgeMs: 60_000 }, "/mcp/orchestrator");
-      expect(recent.events.map((e) => e.data.worker_id)).toEqual([`wk_ev${n}`]);
     });
 
     it("polls and streams worker_stopped and worker_failed with the worker's final state and no text", async () => {
@@ -314,18 +368,19 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       const t = new Date();
       await store.putMachine({ id: `m_em${++n}`, userId: bob, familyId: "f", name: "box", os: "linux", harnesses: [], projectKeys: [], createdAt: t, lastSeen: t });
       await store.putWorker({ id: `wk_em${n}`, userId: bob, machineId: `m_em${n}`, projectKey: "github:101", agentName: `w-${n}`, harness: "claude-code", level: "read", state: "idle", task: "t", reply: "", createdAt: t, updatedAt: t });
+      const begin = await poll("dev-bob-orch", { name: "worker_replied", cursor: null }, "/mcp/orchestrator");
       await store.addWorkerEvent({ userId: bob, workerId: `wk_em${n}`, kind: "replied", createdAt: new Date() });
-      const first = await poll("dev-bob-orch", { name: "worker_replied", cursor: null, maxAgeMs: 60_000 }, "/mcp/orchestrator");
+      const first = await poll("dev-bob-orch", { name: "worker_replied", cursor: begin.cursor }, "/mcp/orchestrator");
       expect(first.events).toHaveLength(1);
       await store.purgeOrchestration(new Date(Date.now() + 1000));
       const empty = await poll("dev-bob-orch", { name: "worker_replied", cursor: first.cursor }, "/mcp/orchestrator");
       expect(empty.truncated).toBe(false);
       expect(empty.events).toEqual([]);
       expect(JSON.parse(Buffer.from(empty.cursor, "base64url").toString())).toEqual({ k: "w", s: 0 });
-      // A stream on that stale cursor reports no error, now or on later pumps.
+      // A stream on that stale cursor reports no gap, now or on later pumps.
       const s = await openStream("dev-bob-orch", { name: "worker_replied", arguments: {}, cursor: first.cursor }, "/mcp/orchestrator");
-      await s.next("active");
-      await expect(s.next("error", 600)).rejects.toThrow();
+      expect((await s.next("active")).params.truncated).toBe(false);
+      await expect(s.next("active", 600)).rejects.toThrow();
     });
 
     it("polls without counting as a heartbeat: presence, lease and the agent record stay as they were", async () => {
@@ -395,23 +450,10 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       expect(next.truncated).toBe(false);
     });
 
-    it("answers a notification with 202 and no body, and passes a batch to the SDK unchanged", async () => {
+    it("answers a notification with 202 and no body", async () => {
       const note = await raw("/mcp", "dev-alice", "events/poll", { name: "directive", arguments: { handle: "x" }, cursor: null }, null);
       expect(note.status).toBe(202);
       expect(await note.text()).toBe("");
-      const res = await fetch(`${base}/mcp`, {
-        method: "POST",
-        headers: { authorization: "Bearer dev-alice", "content-type": "application/json", accept: "application/json, text/event-stream" },
-        body: JSON.stringify([
-          { jsonrpc: "2.0", id: 1, method: "ping" },
-          { jsonrpc: "2.0", id: 2, method: "events/list" },
-        ]),
-      });
-      const text = await res.text();
-      // Not the hub's events handler: the SDK answers (or refuses) a batch itself, and events/list isn't known to it.
-      expect(text).not.toContain("message_received");
-      const parsed = JSON.parse(text.startsWith("event:") ? text.split("\n").find((l) => l.startsWith("data:"))!.slice(5) : text);
-      expect(JSON.stringify(parsed)).toMatch(/result|error/);
     });
 
     // ---------------------------------------------------------------- events/stream
@@ -419,17 +461,13 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
     const opened: Array<() => void> = [];
     afterEach(async () => {
       for (const close of opened.splice(0)) close();
+      for (const c of modernClients.splice(0)) await c.close();
       await vi.waitFor(() => expect(streams.size).toBe(0));
     });
     /** Opens an events/stream request; `next` waits for the next notification (optionally of one method). */
-    async function openStream(token: string, params: unknown, path = "/mcp") {
+    async function openStream(token: string, params: Record<string, unknown>, path = "/mcp") {
       const ac = new AbortController();
-      const res = await fetch(base + path, {
-        method: "POST",
-        signal: ac.signal,
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "events/stream", params }),
-      });
+      const res = await fetch(base + path, { ...modernRequest(token, "events/stream", params, 7), signal: ac.signal });
       const close = () => ac.abort();
       opened.push(close);
       if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) return { res, close, next: async () => undefined as unknown as Note, rest: async () => [] as unknown[], json: (await res.json()) as Rpc };
@@ -482,17 +520,16 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       expect(s.res.status).toBe(200);
       const active = await s.next();
       expect(active.method).toBe("notifications/events/active");
-      expect(active.params.requestId).toBe(7);
-      expect(typeof active.params.cursor).toBe("string");
+      expect(active.params).toEqual({ cursor: expect.any(String), truncated: false, heartbeatMs: 150, _meta: { [SUBSCRIPTION]: 7 } });
       const sent = await send(b, a.id, "hello there");
       const ev = await s.next("event");
-      expect(ev.params).toMatchObject({ name: "message_received", eventId: sent.message_id, data: { message_id: sent.message_id, kind: "question", subject: "hello there" } });
+      expect(ev.params).toMatchObject({ _meta: { [SUBSCRIPTION]: 7 }, name: "message_received", eventId: sent.message_id, data: { message_id: sent.message_id, kind: "question", subject: "hello there" } });
       expect(JSON.stringify(ev)).not.toContain("secret body text");
       // The cursor resumes after the event: a poll from it sees nothing new.
       expect((await poll("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: ev.params.cursor })).events).toEqual([]);
       await a.c.callTool({ name: "leave_project", arguments: { handle: a.handle } });
       const end = await s.next("terminated");
-      expect(end.params.reason).toBe("retired");
+      expect(end.params).toMatchObject({ error: { code: FORBIDDEN, data: { reason: "retired" } }, _meta: { [SUBSCRIPTION]: 7 } });
     });
 
     it("replays from a given cursor, ahead of new events", async () => {
@@ -611,29 +648,43 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       expect((await inboxOf()).messages.filter((x: { new: boolean }) => x.new).map((x: { id: string }) => x.id)).toEqual([m.message_id]);
     });
 
+    it("grants the heartbeat interval the client asks for, within its own bounds", async () => {
+      const a = await join("dev-alice", `desk${++n}`);
+      seams().pingMs = 30_000;
+      try {
+        const params = { name: "message_received", arguments: { handle: a.handle } };
+        const granted = async (heartbeatMs?: number) => (await (await openStream("dev-alice", { ...params, ...(heartbeatMs ? { heartbeatMs } : {}) })).next("active")).params.heartbeatMs;
+        expect(await granted()).toBe(30_000);
+        expect(await granted(12_000)).toBe(12_000);
+        expect(await granted(10)).toBe(5_000);
+        expect(await granted(600_000)).toBe(30_000);
+      } finally {
+        seams().pingMs = 150;
+      }
+    });
+
     it("sends heartbeats carrying the cursor", async () => {
       const a = await join("dev-alice", `desk${++n}`);
       const s = await openStream("dev-alice", { name: "message_received", arguments: { handle: a.handle } });
       const active = await s.next("active");
       const hb = await s.next("heartbeat");
-      expect(hb.params).toMatchObject({ requestId: 7, cursor: active.params.cursor });
+      expect(hb.params).toEqual({ cursor: active.params.cursor, _meta: { [SUBSCRIPTION]: 7 } });
     });
 
     it("refuses a stream with a bad name, bad handle or foreign handle as a JSON-RPC error, not a stream", async () => {
       const a = await join("dev-alice", `desk${++n}`);
       const bad = await openStream("dev-alice", { name: "nope", arguments: {} });
-      expect(bad.json.error?.code).toBe(-32602);
+      expect(bad.json.error?.code).toBe(NOT_FOUND);
       const foreign = await openStream("dev-bob", { name: "message_received", arguments: { handle: a.handle } });
-      expect(foreign.json.error?.code).toBe(-32602);
+      expect(foreign.json.error?.code).toBe(FORBIDDEN);
       const orch = await openStream("dev-alice-orch", { name: "message_received", arguments: { handle: a.handle } }, "/mcp/orchestrator");
-      expect(orch.json.error?.code).toBe(-32602);
+      expect(orch.json.error?.code).toBe(NOT_FOUND);
     });
 
     it("caps the open streams per person", async () => {
       for (let i = 0; i < MAX_STREAMS_PER_USER; i++) await (await openStream("dev-alice-orch", { name: "worker_replied", arguments: {} }, "/mcp/orchestrator")).next("active");
       const over = await openStream("dev-alice-orch", { name: "worker_replied", arguments: {} }, "/mcp/orchestrator");
-      expect(over.res.status).toBe(429);
-      expect(over.json.error?.message).toContain("open streams");
+      expect(over.json.error).toMatchObject({ code: EXHAUSTED, data: { limit: "subscriptions", max: MAX_STREAMS_PER_USER } });
       // Another person is unaffected.
       await (await openStream("dev-bob-orch", { name: "worker_replied", arguments: {} }, "/mcp/orchestrator")).next("active");
     });
@@ -671,12 +722,7 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       };
       try {
         const ac = new AbortController();
-        const req = fetch(base + "/mcp", {
-          method: "POST",
-          signal: ac.signal,
-          headers: { authorization: "Bearer dev-alice", "content-type": "application/json", accept: "application/json, text/event-stream" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "events/stream", params: { name: "directive", arguments: { handle: a.handle } } }),
-        }).catch(() => undefined);
+        const req = fetch(base + "/mcp", { ...modernRequest("dev-alice", "events/stream", { name: "directive", arguments: { handle: a.handle } }, 7), signal: ac.signal }).catch(() => undefined);
         await at;
         ac.abort();
         await req;
@@ -697,23 +743,24 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       try {
         const params = { name: "worker_replied", arguments: {} };
         const burst = await Promise.all(Array.from({ length: MAX_STREAMS_PER_USER + 3 }, () => openStream("dev-alice-orch", params, "/mcp/orchestrator")));
-        expect(burst.filter((s) => s.res.status === 200)).toHaveLength(MAX_STREAMS_PER_USER);
-        expect(burst.filter((s) => s.res.status === 429)).toHaveLength(3);
+        expect(burst.filter((s) => !s.json)).toHaveLength(MAX_STREAMS_PER_USER);
+        expect(burst.filter((s) => s.json?.error?.code === EXHAUSTED)).toHaveLength(3);
         expect(streams.size).toBe(MAX_STREAMS_PER_USER);
       } finally {
         seams().beforeRegister = undefined;
       }
     });
 
-    it("ends with terminated (max_age) and then a final JSON-RPC response for the request", async () => {
+    it("ends at its maximum age with only the final response, so the client reconnects", async () => {
       const a = await join("dev-alice", `desk${++n}`);
       seams().maxStreamMs = 200;
       try {
         const s = await openStream("dev-alice", { name: "message_received", arguments: { handle: a.handle } });
         await s.next("active");
-        expect((await s.next("terminated")).params.reason).toBe("max_age");
-        // A request's SSE stream ends with its response.
-        expect((await s.rest()).at(-1)).toEqual({ jsonrpc: "2.0", id: 7, result: {} });
+        // No `terminated`: a client takes that as the end of the subscription, and stops.
+        const rest = (await s.rest()) as Array<{ method?: string }>;
+        expect(rest.map((m) => m.method)).not.toContain("notifications/events/terminated");
+        expect(rest.at(-1)).toMatchObject({ jsonrpc: "2.0", id: 7, result: { resultType: "complete", _meta: { [SUBSCRIPTION]: 7 } } });
       } finally {
         seams().maxStreamMs = undefined;
       }
@@ -725,21 +772,21 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       await s.next("active");
       revoked.add("dev-alice");
       try {
-        expect((await s.next("terminated")).params.reason).toBe("access_lost");
+        expect((await s.next("terminated")).params.error).toMatchObject({ code: FORBIDDEN, data: { reason: "access_lost" } });
       } finally {
         revoked.delete("dev-alice");
       }
     });
 
-    it("terminates with token_expired, not access_lost, when the token merely runs out mid-stream", async () => {
+    it("ends without terminated when the token merely runs out mid-stream, so the client reconnects with a fresh one", async () => {
       const a = await join("dev-alice", `desk${++n}`);
       const s = await openStream("dev-alice", { name: "message_received", arguments: { handle: a.handle } });
       await s.next("active");
       lapsed.add("dev-alice");
       try {
-        const end = await s.next("terminated");
-        expect(end.params.reason).toBe("token_expired");
-        expect(end.params.message).toContain("reconnect");
+        const rest = (await s.rest()) as Array<{ method?: string }>;
+        expect(rest.map((m) => m.method)).not.toContain("notifications/events/terminated");
+        expect(rest.at(-1)).toMatchObject({ id: 7, result: { resultType: "complete" } });
       } finally {
         lapsed.delete("dev-alice");
       }
@@ -752,10 +799,10 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       // Access to the repo was revoked on the code host: the hub retires the handle as revoked.
       await store.retireHandle(a.handle, "revoked");
       await store.deleteAgent(a.handle);
-      expect((await s.next("terminated")).params.reason).toBe("access_lost");
+      expect((await s.next("terminated")).params.error).toMatchObject({ code: FORBIDDEN, data: { reason: "access_lost" } });
     });
 
-    it("warns with a recoverable error when the first page of a stream is truncated", async () => {
+    it("says truncated in active when the stream's cursor points before the oldest entry kept", async () => {
       const t = new Date();
       await store.putMachine({ id: `m_ts${++n}`, userId: alice, familyId: "f", name: "box", os: "linux", harnesses: [], projectKeys: [], createdAt: t, lastSeen: t });
       await store.putWorker({ id: `wk_ts${n}`, userId: alice, machineId: `m_ts${n}`, projectKey: "github:101", agentName: `w-${n}`, harness: "claude-code", level: "read", state: "idle", task: "t", reply: "", createdAt: t, updatedAt: t });
@@ -765,15 +812,45 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       await store.purgeOrchestration(new Date(Date.now() + 1000));
       await store.addWorkerEvent({ userId: alice, workerId: `wk_ts${n}`, kind: "replied", createdAt: new Date(Date.now() + 2000) });
       const s = await openStream("dev-alice-orch", { name: "worker_replied", arguments: {}, cursor: first.cursor }, "/mcp/orchestrator");
-      await s.next("active");
-      const err = await s.next("error");
-      expect(err.params.error.message).toContain("may have been missed");
+      expect((await s.next("active")).params.truncated).toBe(true);
       expect((await s.next("event")).params.name).toBe("worker_replied");
     });
 
+    it("delivers events to an SDK client by push, resumes over a max-age end without a gap, and ends when the agent leaves", async () => {
+      // Kept last: the agent leaves with unread messages, and the hub hands those to its person's next agent.
+      const a = await join("dev-alice", `desk${++n}`);
+      const b = await join("dev-bob", `bob${n}`);
+      const { events } = await connectEvents("dev-alice");
+      expect(events.supported).toBe(true);
+      seams().maxStreamMs = 300;
+      const seen: string[] = [];
+      let gaps = 0;
+      let failure: { kind?: string } | undefined;
+      const sub: EventSubscription = await events.subscribe({ name: "message_received", arguments: { handle: a.handle }, onGap: () => gaps++ });
+      expect(sub.deliveryMode).toBe("push");
+      const loop = (async () => {
+        for await (const e of sub) seen.push(e.eventId);
+      })().catch((e) => (failure = e as { kind?: string }));
+      try {
+        const m1 = await send(b, a.id, "one");
+        await vi.waitFor(() => expect(seen).toEqual([m1.message_id]));
+        // The stream reaches its maximum age; the message sent while the client is away arrives once it's back.
+        await vi.waitFor(() => expect(streams.size).toBe(0), { timeout: 4000 });
+        const m2 = await send(b, a.id, "two");
+        await vi.waitFor(() => expect(seen).toEqual([m1.message_id, m2.message_id]), { timeout: 8000 });
+        expect(gaps).toBe(0);
+      } finally {
+        seams().maxStreamMs = undefined;
+      }
+      await vi.waitFor(() => expect(streams.size).toBe(1), { timeout: 8000 });
+      await a.c.callTool({ name: "leave_project", arguments: { handle: a.handle } });
+      await loop;
+      expect(failure?.kind).toBe("forbidden");
+    }, 20_000);
+
     it("keeps agent and orchestrator events apart", async () => {
       const r = await rpc("/mcp/orchestrator", "dev-alice-orch", "events/poll", { name: "message_received", arguments: { handle: "x" }, cursor: null });
-      expect(r.error?.code).toBe(-32602);
+      expect(r.error?.code).toBe(NOT_FOUND);
     });
   });
 }
