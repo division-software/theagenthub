@@ -843,7 +843,7 @@ export class Workers {
         // In someone else's change no git hook runs, not even the person's own: it could run what the tree brings.
         git(root, [...(review ? ["-c", "core.hooksPath=/dev/null"] : []), "worktree", "add", "-q", "-b", branch, dir, startPoint]);
       } catch (err) {
-        return fail(`couldn't ${review ? "fetch the change or create" : "create"} its worktree: ${(err as Error).message.split("\n")[0]}`);
+        return fail(`couldn't ${review ? "fetch the change or create" : "create"} its worktree: ${gitError(err, { "its worktree": dir, "the checkout": root })}`);
       }
     }
     // Undoes what starting it made: its worktree, never a folder of the person's.
@@ -868,7 +868,7 @@ export class Workers {
         writeFileSync(join(dir, REVIEW_FILE), diff || "[Agent Hub: this change has no differences in its files.]\n", { mode: 0o600, flag: "wx" });
       } catch (err) {
         undo();
-        return fail(`couldn't write the change's diff: ${(err as Error).message.split("\n")[0]}`);
+        return fail(`couldn't write the change's diff: ${gitError(err, { "its worktree": dir, "the checkout": root })}`);
       }
     }
 
@@ -1274,6 +1274,20 @@ function isHarnessProcess(pid: number, bin: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Why a git command failed, for the hub: git's own last line, not the command, with this machine's paths replaced by
+ * the names given and the home folder by `~`.
+ */
+function gitError(err: unknown, paths: Record<string, string>): string {
+  const e = err as Error & { stderr?: Buffer | string; code?: string };
+  const lines = String(e.stderr ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  let why = lines.reverse().find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? (e.code === "ETIMEDOUT" ? "git took too long" : e.message.split("\n")[0]!);
+  const known = [...Object.entries(paths), ["~", homedir()] as const].flatMap(([name, path]) => [[name, realDir(path)], [name, path]] as const);
+  // Longest first, so a worktree inside the checkout isn't taken for it.
+  for (const [name, path] of known.sort((a, b) => b[1].length - a[1].length)) if (path.length > 1) why = why.split(path).join(name);
+  return why;
 }
 
 function git(cwd: string, args: string[], timeout = 30_000): string {

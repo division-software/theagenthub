@@ -2779,6 +2779,22 @@ describe("review workers", { timeout: 30_000 }, () => {
     expect(existsSync(t.worktree)).toBe(false);
   });
 
+  it("say why git failed in git's words, without this machine's paths", async () => {
+    const t = setup((dir) => writeFileSync(join(dir, "cart.ts"), "x\n"));
+    const gone = await t.review({ review: { base: "a".repeat(40), head: "b".repeat(40), pr: 99 } });
+    expect(gone.state).toBe("failed");
+    expect(gone.error).toMatch(/^couldn't fetch the change or create its worktree: .*pull\/99\/head/);
+    // Its folder is taken.
+    mkdirSync(t.worktree, { recursive: true });
+    writeFileSync(join(t.worktree, "x"), "");
+    const taken = await t.review({ worker_id: "wk_taken" });
+    expect(taken.error).toMatch(/already exists/);
+    for (const r of [gone, taken]) {
+      expect(r.error).not.toContain("Command failed");
+      expect(r.error).not.toContain(t.userHome);
+    }
+  });
+
   it("run no git hook in the change's tree, neither the change's nor the person's", async () => {
     const ran = join(mkdtempSync(join(tmpdir(), "review-hook-")), "ran");
     const hook = `#!/bin/sh\ntouch '${ran}'\n`;
