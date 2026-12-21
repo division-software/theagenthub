@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { AMP_MARKER, ampPlugin } from "./amp-plugin.js";
+import { kimiHome } from "./kimi.js";
 import { OPENCODE_MARKER, opencodePlugin } from "./opencode-plugin.js";
 
 /**
@@ -120,9 +121,9 @@ export function hookFile(harness: Harness, scope: Scope, cwd: string, home = hom
   const base = user ? home : cwd;
   switch (harness) {
     case "claude-code":
-      return user ? join(home, ".claude", "settings.json") : join(cwd, ".claude", "settings.local.json");
+      return user ? join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json") : join(cwd, ".claude", "settings.local.json");
     case "codex":
-      return join(base, ".codex", "hooks.json");
+      return join(user ? env.CODEX_HOME || join(home, ".codex") : join(cwd, ".codex"), "hooks.json");
     case "copilot":
       return user ? join(env.COPILOT_HOME || join(home, ".copilot"), "hooks", "agenthub.json") : join(cwd, ".github", "hooks", "agenthub.json");
     case "opencode":
@@ -138,7 +139,7 @@ export function hookFile(harness: Harness, scope: Scope, cwd: string, home = hom
     case "antigravity":
       return user ? join(home, ".gemini", "config", "hooks.json") : join(cwd, ".agents", "hooks.json");
     case "kimi":
-      return join(home, ".kimi-code", "config.toml");
+      return join(kimiHome(env, home), "config.toml");
     case "goose":
       return join(base, ".agents", "plugins", "agenthub", "hooks", "hooks.json");
     case "crush":
@@ -156,18 +157,25 @@ export function hookFile(harness: Harness, scope: Scope, cwd: string, home = hom
  */
 export function cliHooksFile(harness: "claude-code" | "codex", cwd: string, home = homedir(), env: NodeJS.ProcessEnv = process.env): string | undefined {
   const project = (harness === "claude-code" ? env.CLAUDE_PROJECT_DIR : undefined) || cwd;
-  const files =
-    harness === "codex"
-      ? [join(env.CODEX_HOME || join(home, ".codex"), "hooks.json"), join(project, ".codex", "hooks.json")]
-      : [join(home, ".claude", "settings.json"), join(project, ".claude", "settings.local.json"), join(project, ".claude", "settings.json")];
+  const files = [hookFile(harness, "user", project, home, env), hookFile(harness, "project", project, home, env)];
+  if (harness === "claude-code") files.push(join(project, ".claude", "settings.json"));
   for (const f of files) {
     try {
-      if (/agenthub[^"]* notify/.test(readFileSync(f, "utf8"))) return f;
+      if (runsNotify(JSON.parse(readFileSync(f, "utf8")))) return f;
     } catch {
-      /* not there */
+      /* not there, or not JSON, which the harness can't read either */
     }
   }
   return undefined;
+}
+
+/** Whether a settings file has a hook that runs `agenthub notify`; a mention elsewhere (a permission rule) isn't one. */
+function runsNotify(config: { hooks?: unknown } | null): boolean {
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  return Object.values(config?.hooks ?? {})
+    .flatMap(list)
+    .flatMap((g) => list((g as HookGroup | null)?.hooks))
+    .some((h) => /\bagenthub(?:\.js|\.exe)?"?\s+notify\b/i.test(String((h as HookCommand | null)?.command)));
 }
 
 // Matches `agenthub`, a path to it, `agenthub.js` and the Windows binary `agenthub.exe`, quoted or not.

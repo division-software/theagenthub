@@ -91,6 +91,28 @@ describe("Claude Code plugin", () => {
     expect(cliHooksFile("codex", project, home, { CODEX_HOME: codexHome })).toBeUndefined();
     writeFileSync(join(codexHome, "hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "agenthub notify --format codex" }] }] } }));
     expect(cliHooksFile("codex", project, home, { CODEX_HOME: codexHome })).toBe(join(codexHome, "hooks.json"));
+    // Claude Code reads its settings from CLAUDE_CONFIG_DIR when it's set, not from ~/.claude.
+    const claudeDir = join(home, "claude");
+    mkdirSync(claudeDir);
+    expect(cliHooksFile("claude-code", project, home, { CLAUDE_CONFIG_DIR: claudeDir })).toBeUndefined();
+  });
+
+  it("doesn't take other mentions of agenthub notify for those hooks", () => {
+    const home = tmp();
+    mkdirSync(join(home, ".claude"));
+    const file = join(home, ".claude", "settings.json");
+    const hooks = (command: string) => ({ hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } });
+    const found = (settings: unknown) => {
+      writeFileSync(file, typeof settings === "string" ? settings : JSON.stringify(settings));
+      return cliHooksFile("claude-code", tmp(), home, {}) !== undefined;
+    };
+    // A permission rule, another tool's hook, and a file that isn't JSON.
+    expect(found({ permissions: { allow: ["Bash(agenthub notify:*)"] } })).toBe(false);
+    expect(found({ permissions: { allow: ["Bash(agenthub notify:*)"] }, ...hooks("say done") })).toBe(false);
+    expect(found({ hooks: { Stop: "agenthub notify" } })).toBe(false);
+    expect(found("agenthub notify")).toBe(false);
+    // Ours, also with a path, quotes, or something in front.
+    for (const c of ["agenthub notify --format claude-code", '"C:\\\\Program Files\\\\agenthub.exe" notify --format claude-code', "AGENTHUB_WAKE=0 agenthub notify --format claude-code"]) expect(found(hooks(c))).toBe(true);
   });
 });
 

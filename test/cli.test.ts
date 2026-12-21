@@ -878,6 +878,17 @@ describe("agenthub hooks install", () => {
     expect(c.hooks.PostToolUse[0].matcher).toBeUndefined();
   });
 
+  it("writes to the config folder each harness was told to use", () => {
+    const at = (h: "claude-code" | "codex" | "kimi", env: NodeJS.ProcessEnv, scope: "user" | "project" = "user") => hookFile(h, scope, "/repo", "/home", env);
+    expect(at("claude-code", { CLAUDE_CONFIG_DIR: "/cc" })).toBe(join("/cc", "settings.json"));
+    expect(at("codex", { CODEX_HOME: "/cx" })).toBe(join("/cx", "hooks.json"));
+    expect(at("kimi", { KIMI_CODE_HOME: "/km" })).toBe(join("/km", "config.toml"));
+    expect([at("claude-code", {}), at("codex", {}), at("kimi", {})]).toEqual([join("/home", ".claude", "settings.json"), join("/home", ".codex", "hooks.json"), join("/home", ".kimi-code", "config.toml")]);
+    // A repo's own hooks stay in the repo.
+    expect(at("claude-code", { CLAUDE_CONFIG_DIR: "/cc" }, "project")).toBe(join("/repo", ".claude", "settings.local.json"));
+    expect(at("codex", { CODEX_HOME: "/cx" }, "project")).toBe(join("/repo", ".codex", "hooks.json"));
+  });
+
   it("owns a Copilot CLI hooks file, in Copilot's flat format with an event per command", () => {
     const home = tmp();
     const file = hookFile("copilot", "user", "/repo", home, {});
