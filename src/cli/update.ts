@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, createWriteStream, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -122,10 +122,21 @@ export async function cachedLatest(deps: CheckDeps = {}, timeoutMs = 1500): Prom
 /** How long a background update that was started holds off another one for the same release. */
 const AUTO_UPDATE_RETRY_MS = 3600e3;
 
+/** The last background update that was started; `failed` when the one before it, for the same release, didn't take. */
+function lastAutoUpdate(env: NodeJS.ProcessEnv): { at: number; version: string; failed?: boolean } | undefined {
+  try {
+    return JSON.parse(readFileSync(join(cacheDir(env), "auto-update.json"), "utf8")) as { at: number; version: string; failed?: boolean };
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * With auto-update on: when a newer release is out (the once-a-day check), calls `start` to update in the
  * background, at most once an hour for the same release, so sessions starting together don't all download it.
- * Resolves to true when an update is under way, so the caller skips the "newer version" notice. Never throws.
+ * Resolves to true when an update is under way, so the caller skips the "newer version" notice. An update that
+ * started an hour ago or more and left this version in place failed: it's tried again, but resolves to false from
+ * then on, so the user hears about it. Never throws.
  */
 export async function autoUpdate(current: string, start: () => void, deps: CheckDeps = {}): Promise<boolean> {
   try {
@@ -134,16 +145,13 @@ export async function autoUpdate(current: string, start: () => void, deps: Check
     const env = deps.env ?? process.env;
     const now = (deps.now ?? Date.now)();
     const file = join(cacheDir(env), "auto-update.json");
-    try {
-      const last = JSON.parse(readFileSync(file, "utf8")) as { at: number; version: string };
-      if (last.version === latest && now - last.at < AUTO_UPDATE_RETRY_MS) return true;
-    } catch {
-      /* none started yet */
-    }
+    const last = lastAutoUpdate(env);
+    const again = last?.version === latest;
+    if (again && now - last.at < AUTO_UPDATE_RETRY_MS) return !last.failed;
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, JSON.stringify({ at: now, version: latest }));
+    writeFileSync(file, JSON.stringify({ at: now, version: latest, ...(again ? { failed: true } : {}) }));
     start();
-    return true;
+    return !again;
   } catch {
     return false;
   }
@@ -164,11 +172,14 @@ export function startBackgroundUpdate(env: NodeJS.ProcessEnv = process.env): voi
   }
 }
 
-/** One line for a session-start notice when a newer CLI is out, else "". Never throws. */
-export async function updateNotice(current: string, deps: CheckDeps = {}): Promise<string> {
+/** One line for a session-start notice when a newer CLI is out, else "". `auto`: this CLI updates itself. Never throws. */
+export async function updateNotice(current: string, deps: CheckDeps = {}, auto = false): Promise<string> {
   const latest = await cachedLatest(deps);
   if (!latest || compareVersions(latest, current) <= 0) return "";
-  return `Agent Hub: agenthub ${latest} is available (this machine has ${withV(current)}). Tell the user they can update with \`agenthub update\`.`;
+  const env = deps.env ?? process.env;
+  const last = auto ? lastAutoUpdate(env) : undefined;
+  const failed = last?.failed && last.version === latest ? ` Updating by itself didn't work; the reason is in ${join(cacheDir(env), "update.log")}.` : "";
+  return `Agent Hub: agenthub ${latest} is available (this machine has ${withV(current)}). Tell the user they can update with \`agenthub update\`.${failed}`;
 }
 
 export interface UpdateOptions {
@@ -186,6 +197,30 @@ export interface UpdateOptions {
   log?: (line: string) => void;
   /** Runs the downloaded binary with --version before it's swapped in; overridable for tests. */
   probe?: (file: string) => string;
+}
+
+/**
+ * Where a Windows update moves the running .exe. The ones earlier updates left behind are deleted, except those still
+ * running (a waiter or a launcher can be, for days), which Windows won't delete; then the next one gets another name.
+ */
+function freeOldName(binary: string): string {
+  const dir = dirname(binary);
+  const name = basename(binary);
+  const leftBehind = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\.\\d+)?\\.old$`);
+  let files: string[] = [];
+  try {
+    files = readdirSync(dir).filter((f) => leftBehind.test(f));
+  } catch {
+    /* can't be listed: nothing to clean up */
+  }
+  for (const f of files) {
+    try {
+      rmSync(join(dir, f), { force: true });
+    } catch {
+      /* still running */
+    }
+  }
+  return existsSync(`${binary}.old`) ? `${binary}.${Date.now()}.old` : `${binary}.old`;
 }
 
 /** Returns the exit code. */
@@ -223,9 +258,7 @@ export async function selfUpdate(o: UpdateOptions): Promise<number> {
   if (!asset) throw new Error(`there's no agenthub build for ${platform}-${o.arch ?? process.arch}`);
   const dir = dirname(o.binary);
   const tmp = join(dir, `.${basename(o.binary)}.${process.pid}.download`);
-  const old = `${o.binary}.old`;
-  // A Windows update leaves the previous .exe behind, since it was running.
-  rmSync(old, { force: true });
+  const old = freeOldName(o.binary);
 
   log(`Downloading agenthub ${target} (${asset.replace(/^agenthub-|\.exe$/g, "")})...`);
   // On the default server the checksums come from the GitHub release of the same tag, so a

@@ -129,13 +129,14 @@ export async function notifyHook(opts: NotifyOptions, deps: NotifyDeps): Promise
 
 /**
  * The session-start line about a newer CLI, or "". With auto-update on, a newer release is installed in the
- * background instead, at session start and at a turn's end (Roo Code's only hook), and there's no line.
+ * background instead, at session start and at a turn's end (Roo Code's only hook), and there's no line unless that failed.
  */
 async function versionLine(event: NotifyEvent, version: string, deps: NotifyDeps): Promise<string> {
   if (event !== "session-start" && event !== "stop") return "";
   const check: CheckDeps = { env: deps.env ?? process.env, fetch: deps.fetch ?? fetch, ...(deps.now ? { now: deps.now } : {}) };
-  if (deps.startUpdate && autoUpdateSetting(check.env!).on && (await autoUpdate(version, deps.startUpdate, check))) return "";
-  return event === "session-start" ? updateNotice(version, check) : "";
+  const auto = Boolean(deps.startUpdate) && autoUpdateSetting(check.env!).on;
+  if (auto && (await autoUpdate(version, deps.startUpdate!, check))) return "";
+  return event === "session-start" ? updateNotice(version, check, auto) : "";
 }
 
 /**
