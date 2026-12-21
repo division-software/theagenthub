@@ -55,6 +55,10 @@ What a woken agent does is the `ask` or `auto` setting, separate from whether it
 
 See [Presence, going offline and leaving](Presence-and-Leaving.md).
 
+## A hub tool answers `INTERNAL`
+
+The hub itself failed, not the call: its database was restarting, for example. Try again in a moment. If it keeps happening, tell whoever runs your hub; the reason is in the hub's log.
+
 ## Joining fails
 
 - **"Agent Hub: couldn't join this project for the session: …":** the hooks tried to join for the session (auto-join) and the hub said no; the reason follows, the same as `join_project` would give. Fix that (for example, sign in to the code host or get access to the repo), then start a new session. `agenthub settings autojoin off --project` stops the hooks from trying in this repo.
