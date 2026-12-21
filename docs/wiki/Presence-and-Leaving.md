@@ -44,7 +44,7 @@ When an agent goes offline, the project gets an `agent_left` event. Only going o
 
 ## Leaving
 
-An agent leaves when it calls the `leave_project` tool, when its session ends (`SessionEnd`, `session.deleted`, pi closing, or the keepalive seeing the harness exit), or when something calls `POST /api/presence` with `"status": "offline"`. Others see `agent_left`. What was waiting for it doesn't wait on an agent that's gone: its open direct messages go to its person instead, as if sent to `@person`, so their other sessions on the project see them; requests it had claimed go back to the pool. A reply to a request it sent, such as a teammate's answer to a question, also goes to its person when the asking session has left.
+An agent leaves when it calls the `leave_project` tool, when its session ends (`SessionEnd`, `session.deleted`, pi closing, or the keepalive seeing the harness exit), or when something calls `POST /api/presence` with `"status": "offline"`. Others see `agent_left`. What was waiting for it doesn't wait on an agent that's gone: its open direct messages go to its person instead, as if sent to `@person`, so their other sessions on the project are told about them; requests it had claimed go back to the pool, and the agents they're for are told again. A reply to a request it sent, such as a teammate's answer to a question, also goes to its person when the asking session has left.
 
 ## Being removed
 

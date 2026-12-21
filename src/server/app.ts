@@ -238,8 +238,9 @@ export function buildMcpServer(deps: AppDeps, user: User, caller?: EventsCaller)
         const agent = await m.agent(user, args.handle);
         const data = await fn(agent, args);
         if (opts.footer === false) return ok(data);
-        const latest = (await deps.store.getAgentByHandle(args.handle)) ?? agent;
-        return ok(data, await m.footer(latest));
+        // The call itself worked: without its footer it still did, and an error would have the agent do it twice.
+        const footer = async () => m.footer((await deps.store.getAgentByHandle(args.handle)) ?? agent);
+        return ok(data, await footer().catch((err) => void console.error("inbox footer failed", err)));
       } catch (err) {
         return failFor(err);
       }
@@ -248,13 +249,13 @@ export function buildMcpServer(deps: AppDeps, user: User, caller?: EventsCaller)
   server.registerTool(
     "whoami",
     { description: "Show the signed-in hub user and the code hosts linked to the account.", inputSchema: {} },
-    async () => ok({ user: user.login, providers: (await deps.store.listLinkedAccounts(user.id)).map((a) => a.instanceId) }),
+    toolRun(async () => ({ user: user.login, providers: (await deps.store.listLinkedAccounts(user.id)).map((a) => a.instanceId) })),
   );
 
   server.registerTool(
     "list_my_projects",
     { description: "List the projects you're a member of, your agents there, and how many messages wait.", inputSchema: {} },
-    async () => ok({ projects: await m.listMyProjects(user) }),
+    toolRun(async () => ({ projects: await m.listMyProjects(user) })),
   );
 
   server.registerTool(
@@ -731,13 +732,7 @@ export function buildOrchestratorServer(deps: AppDeps, user: User, caller?: Even
     { name: "agenthub-orchestrator", title: "Agent Hub orchestrator", version: "0.1.0", ...serverBrand(deps.config.baseUrl) },
     { capabilities: { tools: FIXED }, extensions: caller ? [eventsExtension(deps, caller, "orchestrator", deps.eventStreams)] : [] },
   );
-  const run = (fn: () => Promise<Record<string, unknown>>) => async () => {
-    try {
-      return ok(await fn());
-    } catch (err) {
-      return failFor(err);
-    }
-  };
+  const run = toolRun;
 
   server.registerTool(
     "whoami",
@@ -877,17 +872,17 @@ export function buildOrchestratorServer(deps: AppDeps, user: User, caller?: Even
         include_offline: z.boolean().optional(),
       },
     },
-    async (a) => {
+    toolRun(async (a: { project?: string | undefined; include_offline?: boolean | undefined }) => {
       const agents = await deps.messages.myAgents(user, { project: a.project, includeOffline: a.include_offline });
       const workers = deps.launchers ? await deps.launchers.workersByAgent(user) : undefined;
       // A worker's agent says which worker it is, for worker_status and stop_session.
-      return ok({
+      return {
         agents: agents.map(({ project_key, name, ...x }) => {
           const w = workers?.get(`${project_key}|${name}`);
           return w ? { ...x, worker_id: w.id } : x;
         }),
-      });
-    },
+      };
+    }),
   );
   server.registerTool(
     "agent_status",
@@ -1262,8 +1257,7 @@ function registerFeedbackTool(server: McpServer, deps: AppDeps, user: User, via:
         });
         return ok({ feedback_id: f.id, sent: true, note: "The hub's operators will see it in the admin panel. Tell your user it's sent." });
       } catch (err) {
-        if (err instanceof FeedbackError) return fail(err.code, err.message);
-        throw err;
+        return failFor(err);
       }
     },
   );
@@ -1305,13 +1299,25 @@ function cardHint(card: Record<string, unknown>): Record<string, unknown> {
   return { card_missing: missing, next_step: `Call update_card with ${missing.join(", ")} so teammates know what this agent is for and what it's working on.` };
 }
 
-/** Maps domain errors to tool errors; anything else is a bug and surfaces as a 500. */
+/** Runs a tool that isn't bound to an agent's handle. */
+function toolRun<A>(fn: (args: A) => Promise<Record<string, unknown>>) {
+  return async (args: A) => {
+    try {
+      return ok(await fn(args));
+    } catch (err) {
+      return failFor(err);
+    }
+  };
+}
+
+/** Maps domain errors to tool errors. Anything else is the hub's own failure: logged here, and its text (SQL, say) kept from the agent. */
 function failFor(err: unknown) {
   if (err instanceof JoinError || err instanceof MessagingError) return fail(err.code, err.message, err.details);
-  if (err instanceof HandleError || err instanceof CardError || err instanceof BotError || err instanceof ProjectAdminError || err instanceof LauncherError || err instanceof NotesError || err instanceof TasksError) {
+  if (err instanceof HandleError || err instanceof CardError || err instanceof BotError || err instanceof ProjectAdminError || err instanceof LauncherError || err instanceof NotesError || err instanceof TasksError || err instanceof FeedbackError) {
     return fail(err.code, err.message);
   }
-  throw err;
+  console.error("tool call failed", err);
+  return fail("INTERNAL", "the hub couldn't finish this; check whether it took effect, then try again in a moment");
 }
 
 // ------------------------------------------------------------ orchestrator grants (agenthub orchestrators)

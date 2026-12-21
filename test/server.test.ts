@@ -1,5 +1,5 @@
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { LauncherService } from "../src/launcher/service.js";
@@ -368,6 +368,54 @@ describe("HTTP app", () => {
     expect((await post("/mcp/orchestrator", "dev-alice")).status).toBe(401);
     await orch.close();
     await worker.close();
+  });
+
+  it("tells an agent only that the hub failed, not the database's words, and never fails a call that worked", async () => {
+    const alice = await connect("dev-alice");
+    const orch = await connect("dev-alice-orch", "/mcp/orchestrator");
+    const { handle } = (await alice.callTool({ name: "join_project", arguments: { remote: "git@github.com:acme/shop.git", agent_name: "unlucky" } })).structuredContent as { handle: string };
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const fail = async () => {
+      throw new Error('relation "messages" does not exist');
+    };
+    const broken = [
+      vi.spyOn(store, "listLinkedAccounts").mockImplementation(fail),
+      vi.spyOn(store, "listAgentsByUser").mockImplementation(fail),
+      vi.spyOn(store, "getMessage").mockImplementation(fail),
+      vi.spyOn(store, "insertFeedback").mockImplementation(fail),
+    ];
+    try {
+      const calls: Array<[Client, string, Record<string, unknown>]> = [
+        [alice, "whoami", {}],
+        [alice, "list_my_projects", {}],
+        [alice, "read_message", { handle, message_id: "msg_x" }],
+        [alice, "send_feedback", { kind: "issue", message: "It broke" }],
+        [orch, "my_agents", {}],
+      ];
+      for (const [client, name, args] of calls) {
+        const r = await client.callTool({ name, arguments: args });
+        expect([name, r.isError, (r.structuredContent as { error?: string } | undefined)?.error]).toEqual([name, true, "INTERNAL"]);
+        expect(JSON.stringify(r)).not.toContain("relation");
+      }
+      // The operator still sees why.
+      expect(quiet.mock.calls.flat().map(String).join()).toContain("relation");
+    } finally {
+      for (const s of broken) s.mockRestore();
+    }
+
+    // The message was sent; only the footer after it failed. Reported as a failure, the agent would send it again.
+    const footer = vi.spyOn(messages, "footer").mockImplementation(fail);
+    try {
+      const r = await alice.callTool({ name: "send_message", arguments: { handle, to: "@bob", type: "fyi", subject: "Once" } });
+      expect(r.isError).toBeFalsy();
+      expect(r.structuredContent).toHaveProperty("message_id");
+    } finally {
+      footer.mockRestore();
+      quiet.mockRestore();
+    }
+    await alice.callTool({ name: "leave_project", arguments: { handle } });
+    await alice.close();
+    await orch.close();
   });
 
   it("takes feedback and problem reports from agents, the orchestrator and the CLI, for the operators only", async () => {

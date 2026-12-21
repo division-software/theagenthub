@@ -263,13 +263,13 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       const m2 = await send(b, a.id, "second");
       const m3 = await send(b, a.id, "third");
       const page1 = await poll("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: start.cursor, maxEvents: 2 });
-      expect(page1.events.map((e) => e.eventId)).toEqual([m1.message_id, m2.message_id]);
+      expect(page1.events.map((e) => e.data.message_id)).toEqual([m1.message_id, m2.message_id]);
       expect(page1.hasMore).toBe(true);
       expect(page1.events[0]!).toMatchObject({ name: "message_received", data: { message_id: m1.message_id, kind: "question", from: b.id, subject: "first" } });
       expect(page1.events[0]!.data.project_id).toEqual(expect.any(String));
       expect(Date.parse(page1.events[0]!.timestamp)).not.toBeNaN();
       const page2 = await poll("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: page1.cursor, maxEvents: 2 });
-      expect(page2.events.map((e) => e.eventId)).toEqual([m3.message_id]);
+      expect(page2.events.map((e) => e.data.message_id)).toEqual([m3.message_id]);
       expect(page2.hasMore).toBe(false);
       const again = await poll("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: page2.cursor });
       expect(again.events).toEqual([]);
@@ -286,7 +286,7 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       const m = await send(b, a.id, "recent");
       expect((await poll("dev-alice", { ...args, cursor: null, maxAgeMs: 60_000 })).events).toEqual([]);
       const whole = await poll("dev-alice", { ...args, cursor: start.cursor, maxAgeMs: 60_000 });
-      expect(whole.events.map((e) => e.eventId)).toEqual([m.message_id]);
+      expect(whole.events.map((e) => e.data.message_id)).toEqual([m.message_id]);
       expect(whole.truncated).toBe(false);
       await new Promise((r) => setTimeout(r, 30));
       const skipped = await poll("dev-alice", { ...args, cursor: start.cursor, maxAgeMs: 1 });
@@ -412,6 +412,22 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       expect(after.offlineNotified).toBe(true);
     });
 
+    it("sends a request its claimer gave back as a new event, which a client doesn't drop as one it has seen", async () => {
+      const a = await join("dev-alice", `desk${++n}`);
+      const c = await join("dev-alice", `helper${n}`);
+      const b = await join("dev-bob", `bob${n}`);
+      const args = { name: "message_received", arguments: { handle: a.handle } };
+      const start = await poll("dev-alice", { ...args, cursor: null });
+      const sent = await send(b, "@alice", "for either of them");
+      const first = await poll("dev-alice", { ...args, cursor: start.cursor });
+      expect(first.events.map((e) => e.data.message_id)).toEqual([sent.message_id]);
+      await c.c.callTool({ name: "claim", arguments: { handle: c.handle, message_id: sent.message_id } });
+      await c.c.callTool({ name: "decline", arguments: { handle: c.handle, message_id: sent.message_id, reason: "busy" } });
+      const again = await poll("dev-alice", { ...args, cursor: first.cursor });
+      expect(again.events.map((e) => e.data.message_id)).toEqual([sent.message_id]);
+      expect(again.events[0]!.eventId).not.toBe(first.events[0]!.eventId);
+    });
+
     it("doesn't miss messages when more than 500 are open", async () => {
       const a = await join("dev-alice", `desk${++n}`);
       const b = await join("dev-bob", `bob${n}`);
@@ -428,7 +444,7 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       expect(start.events).toEqual([]);
       const one = await send(b, a.id, "after the pile");
       const got = await poll("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: start.cursor });
-      expect(got.events.map((e) => e.eventId)).toEqual([one.message_id]);
+      expect(got.events.map((e) => e.data.message_id)).toEqual([one.message_id]);
       // A burst of 520 more is delivered whole, in order, across pages.
       const ids: string[] = [];
       for (let i = 1000; i < 1520; i++) ids.push(await add(i));
@@ -436,7 +452,7 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       const seen: string[] = [];
       for (let page = 0; page < 20; page++) {
         const r = await poll("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor, maxEvents: 100 });
-        seen.push(...r.events.map((e) => e.eventId));
+        seen.push(...r.events.map((e) => e.data.message_id as string));
         cursor = r.cursor;
         if (!r.hasMore) break;
       }
@@ -537,7 +553,7 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       expect(active.params).toEqual({ cursor: expect.any(String), truncated: false, heartbeatMs: 150, _meta: { [SUBSCRIPTION]: 7 } });
       const sent = await send(b, a.id, "hello there");
       const ev = await s.next("event");
-      expect(ev.params).toMatchObject({ _meta: { [SUBSCRIPTION]: 7 }, name: "message_received", eventId: sent.message_id, data: { message_id: sent.message_id, kind: "question", subject: "hello there" } });
+      expect(ev.params).toMatchObject({ _meta: { [SUBSCRIPTION]: 7 }, name: "message_received", eventId: expect.stringContaining(sent.message_id), data: { message_id: sent.message_id, kind: "question", subject: "hello there" } });
       expect(JSON.stringify(ev)).not.toContain("secret body text");
       // The cursor resumes after the event: a poll from it sees nothing new.
       expect((await poll("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: ev.params.cursor })).events).toEqual([]);
@@ -553,7 +569,7 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       const m1 = await send(b, a.id, "one");
       const s = await openStream("dev-alice", { name: "message_received", arguments: { handle: a.handle }, cursor: start.cursor });
       expect((await s.next()).params.cursor).toBe(start.cursor);
-      expect((await s.next("event")).params.eventId).toBe(m1.message_id);
+      expect((await s.next("event")).params.data.message_id).toBe(m1.message_id);
     });
 
     it("keeps the agent online and idle, renews its lease while open, and tracks the subscriber", async () => {
@@ -843,7 +859,7 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       const sub: EventSubscription = await events.subscribe({ name: "message_received", arguments: { handle: a.handle }, onGap: () => gaps++ });
       expect(sub.deliveryMode).toBe("push");
       const loop = (async () => {
-        for await (const e of sub) seen.push(e.eventId);
+        for await (const e of sub) seen.push(e.data.message_id as string);
       })().catch((e) => (failure = e as { kind?: string }));
       try {
         const m1 = await send(b, a.id, "one");

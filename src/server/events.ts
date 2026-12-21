@@ -277,7 +277,8 @@ async function pollMessages(deps: EventsDeps, user: User, args: Record<string, u
   const page = await deps.messages.visibleMessages(agent, after, MESSAGE_SCAN);
   const take = page.messages.slice(0, r.maxEvents);
   const events = take.map((m) => ({
-    eventId: m.id,
+    // A message handed on or given back takes a new seq: news again, which a client mustn't drop as one it has seen.
+    eventId: `${m.id}.${m.seq}`,
     name: "message_received",
     timestamp: m.createdAt.toISOString(),
     data: { message_id: m.id, kind: m.type, from: m.fromAgentId, subject: m.subject, project_id: projectId },
