@@ -20,6 +20,9 @@
  * arrives while the session is idle with `ctx.session.synthetic` (resume: true), which
  * starts a turn.
  *
+ * A subagent runs in a session of its own, with the user's session as its parent. Those stay off
+ * the hub: each would join as another agent and hold one of the user's idle streams.
+ *
  * notify throttles itself and never fails, and the plugin gives up after 5 seconds, so a
  * slow or missing hub never holds the agent up.
  */
@@ -49,6 +52,7 @@ import { spawn } from "node:child_process";
 
 ${as === "package" ? PACKAGE_COMMAND : `const COMMAND = ${JSON.stringify(command)};`}
 const TIMEOUT_MS = 5000;
+const LOOKUP_TIMEOUT_MS = 2000;
 
 function notify(event, sessionID, cwd) {
   return new Promise((resolve) => {
@@ -106,6 +110,22 @@ function waitForMessage(sessionID, cwd, children) {
   });
 }
 
+/**
+ * Tells a subagent's session (one with a parent) from the user's own, asking OpenCode once per
+ * session. One it can't look up counts as the user's own.
+ */
+function subagents(lookup) {
+  const known = new Map();
+  return (sessionID) => {
+    if (!known.has(sessionID)) {
+      const answer = (async () => Boolean((await lookup(sessionID))?.parentID))().catch(() => false);
+      const late = new Promise((resolve) => setTimeout(resolve, LOOKUP_TIMEOUT_MS, false).unref?.());
+      known.set(sessionID, Promise.race([answer, late]));
+    }
+    return known.get(sessionID);
+  };
+}
+
 function partId() {
   return "prt_" + Date.now().toString(16) + Math.random().toString(36).slice(2, 12);
 }
@@ -114,6 +134,7 @@ export const AgentHub = async ({ directory, client }) => {
   const started = new Set();
   const waiting = new Map();
   let presence = Promise.resolve();
+  const isSubagent = subagents(async (id) => (await client?.session?.get?.({ path: { id } }))?.data);
   const wake = async (sessionID) => {
     const send = client?.session?.promptAsync ?? client?.session?.prompt;
     if (!send) return;
@@ -127,6 +148,7 @@ export const AgentHub = async ({ directory, client }) => {
   };
   return {
     "chat.message": async (input, output) => {
+      if (await isSubagent(input.sessionID)) return;
       waiting.get(input.sessionID)?.kill();
       const first = !started.has(input.sessionID);
       started.add(input.sessionID);
@@ -136,6 +158,7 @@ export const AgentHub = async ({ directory, client }) => {
       output.parts.push({ id: partId(), sessionID: input.sessionID, messageID, type: "text", text, synthetic: true });
     },
     "tool.execute.after": async (input, output) => {
+      if (await isSubagent(input.sessionID)) return;
       const text = await notify("post-tool", input.sessionID, directory);
       if (text && typeof output.output === "string") output.output += "\\n\\n<agenthub>\\n" + text + "\\n</agenthub>";
     },
@@ -144,10 +167,12 @@ export const AgentHub = async ({ directory, client }) => {
     event: async ({ event }) => {
       if (event.type === "session.idle") {
         const sessionID = event.properties.sessionID;
+        if (await isSubagent(sessionID)) return;
         presence = presence.then(() => notify("stop", sessionID, directory));
         // Not awaited: it waits as long as the session is idle.
         presence.then(() => wake(sessionID)).catch(() => {});
       } else if (event.type === "session.deleted") {
+        if (event.properties.info.parentID) return;
         waiting.get(event.properties.info.id)?.kill();
         presence = presence.then(() => notify("session-end", event.properties.info.id, directory));
       }
@@ -164,6 +189,7 @@ async function setup(ctx) {
   const started = new Set();
   const waiting = new Map();
   let presence = Promise.resolve();
+  const isSubagent = subagents((sessionID) => ctx.session.get?.({ sessionID }));
   const wake = async (sessionID) => {
     if (typeof ctx.session.synthetic !== "function") return;
     const text = await waitForMessage(sessionID, directory, waiting);
@@ -178,6 +204,7 @@ async function setup(ctx) {
 
   // V2 has no hidden message parts, so the notice is appended to the prompt's text.
   await ctx.session.hook("prompt", async (event) => {
+    if (await isSubagent(event.sessionID)) return;
     waiting.get(event.sessionID)?.kill();
     const first = !started.has(event.sessionID);
     started.add(event.sessionID);
@@ -187,6 +214,7 @@ async function setup(ctx) {
   // The model reads a tool's result.content.
   await ctx.tool.hook("execute.after", async (event) => {
     if (event.status !== "completed" || !Array.isArray(event.result?.content)) return;
+    if (await isSubagent(event.sessionID)) return;
     const text = await notify("post-tool", event.sessionID, directory);
     if (text) event.result.content.push({ type: "text", text: wrap(text).trimStart() });
   });
@@ -196,7 +224,7 @@ async function setup(ctx) {
     const types = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.deleted"];
     for await (const event of ctx.event.subscribe({ types, signal: controller.signal })) {
       const sessionID = event.data?.sessionID;
-      if (!sessionID) continue;
+      if (!sessionID || (await isSubagent(sessionID))) continue;
       const kind = event.type === "session.deleted" ? "session-end" : "stop";
       if (kind === "session-end") {
         started.delete(sessionID);

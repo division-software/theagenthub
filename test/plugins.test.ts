@@ -174,6 +174,91 @@ describe("OpenCode plugin's wake", () => {
   });
 });
 
+describe("OpenCode subagents", () => {
+  /** The plugin, with a stand-in agenthub that logs each call and answers every one. */
+  async function load(name: string) {
+    const dir = tmp();
+    const fake = join(dir, "fake");
+    writeFileSync(fake, `#!/bin/sh\nread -r input\necho "$1 $5 $input" >> "${dir}/calls"\necho notice\n`);
+    chmodSync(fake, 0o755);
+    const file = join(dir, name);
+    writeFileSync(file, opencodePlugin(fake));
+    const calls = () => {
+      try {
+        return readFileSync(join(dir, "calls"), "utf8").trim().split("\n").map((l) => l.replace(/ \{.*"session_id":"(\w+)".*/, " $1"));
+      } catch {
+        return [];
+      }
+    };
+    return { dir, calls, mod: await import(pathToFileURL(file).href) };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 300));
+
+  it("leaves them off the hub in OpenCode 1: no notices, no presence, no waiter", async () => {
+    const { dir, calls, mod } = await load("one.js");
+    let lookups = 0;
+    const get = async ({ path }: { path: { id: string } }) => {
+      lookups++;
+      // As the SDK does for a session it can't find: an error, no data.
+      if (path.id === "gone") return { error: { name: "NotFoundError" } };
+      return { data: { id: path.id, ...(path.id === "child" ? { parentID: "main" } : {}) } };
+    };
+    const hooks = await mod.AgentHub({ directory: dir, client: { session: { get, promptAsync: async () => {} } } });
+    const output = { message: { id: "m" }, parts: [] as unknown[] };
+    await hooks["chat.message"]({ sessionID: "child", messageID: "m" }, output);
+    const tool = { output: "ok" };
+    await hooks["tool.execute.after"]({ sessionID: "child" }, tool);
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: "child" } } });
+    await hooks.event({ event: { type: "session.deleted", properties: { info: { id: "child", parentID: "main" } } } });
+    await settle();
+    expect(output.parts).toEqual([]);
+    expect(tool.output).toBe("ok");
+    expect(calls()).toEqual([]);
+    expect(lookups).toBe(1);
+
+    // The user's own sessions, and one it can't look up, work as before.
+    for (const id of ["main", "gone"]) {
+      const own = { message: { id: "m" }, parts: [] as unknown[] };
+      await hooks["chat.message"]({ sessionID: id, messageID: "m" }, own);
+      expect(own.parts).toHaveLength(1);
+    }
+    expect(calls()).toEqual(["notify session-start main", "notify session-start gone"]);
+  });
+
+  it("leaves them off the hub in OpenCode 2 too", async () => {
+    const { dir, calls, mod } = await load("two.js");
+    const hooks: Record<string, (e: Record<string, unknown>) => Promise<void>> = {};
+    const ctx = {
+      location: { directory: dir },
+      session: {
+        hook: async (n: string, fn: (e: Record<string, unknown>) => Promise<void>) => void (hooks[n] = fn),
+        get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, ...(sessionID === "child" ? { parentID: "main" } : {}) }),
+        synthetic: async () => {},
+      },
+      tool: { hook: async (n: string, fn: (e: Record<string, unknown>) => Promise<void>) => void (hooks[n] = fn) },
+      event: {
+        subscribe: async function* ({ signal }: { signal: AbortSignal }) {
+          yield { type: "session.execution.succeeded", data: { sessionID: "child" } };
+          await new Promise((r) => signal.addEventListener("abort", r));
+        },
+      },
+    };
+    const cleanup = await mod.default.setup(ctx);
+    const event = { sessionID: "child", prompt: { text: "hi" } };
+    await hooks.prompt!(event);
+    const result = { content: [] as unknown[] };
+    await hooks["execute.after"]!({ sessionID: "child", status: "completed", result });
+    await settle();
+    expect(event.prompt.text).toBe("hi");
+    expect(result.content).toEqual([]);
+    expect(calls()).toEqual([]);
+    const own = { sessionID: "main", prompt: { text: "hi" } };
+    await hooks.prompt!(own);
+    expect(own.prompt.text).toContain("notice");
+    cleanup();
+  });
+});
+
 describe("OpenCode 2 plugin's wake", () => {
   it("sends what `agenthub wait` prints with ctx.session.synthetic after a finished run", async () => {
     const dir = tmp();
