@@ -10,7 +10,10 @@ const sealer = new Sealer(Buffer.alloc(32, 1).toString("base64"));
 
 /** A pool with one fake client, counting how many are out. */
 function fakePool(query: (sql: string, client: EventEmitter) => Promise<{ rows: unknown[] }>) {
-  const client = Object.assign(new EventEmitter(), { query: (sql: string) => query(sql, client), release: vi.fn(() => void out.n--) });
+  const client = Object.assign(new EventEmitter(), { query: (sql: string) => query(sql, client), release: vi.fn((destroy?: boolean) => {
+    out.n--;
+    if (destroy) client.emit("end"); // as a real client does when its connection closes
+  }) });
   const out = { n: 0 };
   const pool = { connect: async () => (out.n++, client) } as unknown as pg.Pool;
   return { pool, client, out };
@@ -53,7 +56,8 @@ describe("losing the database connection", () => {
       const feed = new PgChangeFeed(pool);
       await feed.start();
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(client.release.mock.calls.length).toBeGreaterThan(3);
+      // After 0, 1, 3, 7 and 15 seconds: one retry follows each failure, though the closed connection reports its end too.
+      expect(client.release).toHaveBeenCalledTimes(5);
       expect(out.n).toBe(0);
       await feed.close();
     } finally {

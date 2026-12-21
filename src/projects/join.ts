@@ -4,7 +4,7 @@ import type { HubConfig } from "../providers/config.js";
 import { CanonicalizeError, type CanonicalProject, type ProviderRegistry } from "../providers/registry.js";
 import type { CodeHostTokens } from "../providers/tokens.js";
 import type { ProviderInstance, RepoInfo } from "../providers/types.js";
-import { CardError, MAX_CARD_BYTES, normalizeCard, ownerOf } from "../messages/card.js";
+import { CardError, normalizeCard, ownerOf } from "../messages/card.js";
 import { isInvited, type UsernamesOn } from "./invites.js";
 import { allowlisted, decideJoin } from "./policy.js";
 import type { Agent, Project, Store, User } from "./store.js";
@@ -227,7 +227,7 @@ export class JoinService {
         merged = normalizeCard({ ...kept.card, ...card });
       } catch (err) {
         if (!(err instanceof CardError)) throw err;
-        warnings.push(`your card has only what this join gave it: with its earlier fields it would be over the limit of ${MAX_CARD_BYTES} bytes`);
+        warnings.push(`your card has only what this join gave it, without its earlier fields: ${err.message}`);
       }
     }
 

@@ -369,6 +369,8 @@ function contract(name: string, make: () => Promise<Both>) {
       expect(await s.updateAgent("ah_uma", { card: { task: "c" }, eventCursor: 7 })).toMatchObject({ card: { task: "c", branch: "b" }, messageCursor: 5, eventCursor: 7, lastSeen: t0 });
       expect(await s.updateAgent("ah_uma", { lastSeen: later, leaseExpiresAt: later, idle: true, messageCursor: 4, eventCursor: 9 })).toMatchObject({ card: { task: "c", branch: "b" }, messageCursor: 5, eventCursor: 9, lastSeen: later, leaseExpiresAt: later, idle: true });
       expect(await s.updateAgent("ah_uma", {})).toMatchObject({ messageCursor: 5 });
+      await Promise.all(["x", "y", "z"].map((k) => s.updateAgent("ah_uma", { card: { [k]: k } })));
+      expect((await s.getAgentByHandle("ah_uma"))?.card).toEqual({ task: "c", branch: "b", x: "x", y: "y", z: "z" });
       await s.deleteAgent("ah_uma");
       expect(await s.updateAgent("ah_uma", { lastSeen: later })).toBeUndefined();
       expect(await s.getAgent(u.id, "github:101", "main")).toBeUndefined();
@@ -537,6 +539,10 @@ function contract(name: string, make: () => Promise<Both>) {
       expect(await s.closeMessage("msg_c1", { statuses: ["claimed"] }, patch, reply)).toBeUndefined();
       expect(await s.closeMessage("msg_c1", { statuses: ["pending"], declines: 1 }, patch, reply)).toBeUndefined();
       expect(await s.getMessage("msg_c3")).toBeUndefined();
+      // The reply can't be stored (its ID is taken): the message stays open.
+      await expect(s.closeMessage("msg_c1", { statuses: ["pending"] }, patch, { ...reply, id: "msg_c2" })).rejects.toThrow();
+      expect(await s.getMessage("msg_c1")).toMatchObject({ status: "pending" });
+      expect((await s.getMessage("msg_c1"))?.closedAt).toBeUndefined();
       const closed = (await s.closeMessage("msg_c1", { statuses: ["pending"], declines: 0 }, patch, reply))!;
       expect([closed.message.status, closed.reply.id]).toEqual(["expired", "msg_c3"]);
       expect(closed.reply.seq).toBeGreaterThan(ask.seq);

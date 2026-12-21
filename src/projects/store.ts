@@ -654,7 +654,8 @@ export class MemoryStore implements Store {
     this.agents.set(`${a.userId}|${a.projectKey}|${a.name}`, a);
   }
   async updateAgent(handle: string, patch: AgentPatch) {
-    const a = await this.getAgentByHandle(handle);
+    // Read and written with nothing awaited between, so calls that overlap don't undo each other.
+    const a = [...this.agents.values()].find((x) => x.handle === handle);
     if (!a) return undefined;
     const given = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
     const next: Agent = { ...a, ...given, card: { ...a.card, ...patch.card } };
@@ -963,6 +964,7 @@ export class MemoryStore implements Store {
       .map((m) => ({ ...m, harnesses: [...m.harnesses], projectKeys: [...m.projectKeys], capabilities: [...(m.capabilities ?? [])] }));
   }
   async insertMessage(m: NewMessage) {
+    if (this.messages.has(m.id)) throw new Error(`message ${m.id} exists`);
     const msg: Message = { ...m, seq: ++this.seq, declinedBy: [...m.declinedBy] };
     this.messages.set(msg.id, msg);
     this.onChange?.(msg.projectKey);
@@ -1019,8 +1021,15 @@ export class MemoryStore implements Store {
     return n;
   }
   async closeMessage(id: string, cond: MessageCondition, patch: MessagePatch, reply: NewMessage) {
+    const before = this.messages.get(id);
     const message = await this.updateMessage(id, cond, patch);
-    return message && { message, reply: await this.insertMessage(reply) };
+    if (!message) return undefined;
+    try {
+      return { message, reply: await this.insertMessage(reply) };
+    } catch (err) {
+      this.messages.set(id, before!);
+      throw err;
+    }
   }
   async expireMessages(now: Date) {
     let n = 0;
