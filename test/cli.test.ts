@@ -13,7 +13,7 @@ import { login } from "../src/cli/login.js";
 import { hookAgentName, notify, payloadCwd, sessionKey } from "../src/cli/notify.js";
 import { legacySettings, settingsCommand } from "../src/cli/settings-command.js";
 import { autojoinSetting, autoUpdateSetting, directivesSetting, readSettings, writeSettings } from "../src/cli/settings.js";
-import { claimFile, directivesOn, noteDelivered, wakeSetting } from "../src/cli/wait.js";
+import { addPending, claimFile, directivesOn, noteDelivered, wakeSetting } from "../src/cli/wait.js";
 import { keepalive, keepaliveFile, stopKeepalive, type KeepaliveTarget } from "../src/cli/keepalive.js";
 import { accessToken } from "../src/cli/session.js";
 import { launchPolicy } from "../src/cli/workers.js";
@@ -623,6 +623,63 @@ describe("agenthub notify against a hub", () => {
     await stop("later still");
     expect(replies.slice(3)).toEqual(["dir_3: third"]);
   });
+
+  it("shows a request its waiter kept once, not also as one that still waits", async () => {
+    const home = tmp();
+    const creds = new FileCredentialStore(home);
+    creds.set({ hub: "http://hub.test", accessToken: "t", accessExpiresAt: FAR, refreshToken: "r" });
+    const env = { AGENTHUB_HOME: home, AGENTHUB_URL: "http://hub.test" };
+    const request = (id: string) => ({ id, type: "question", from: "alice/x", subject: id, priority: "normal", claimable: true, open_request: "waiting" });
+    // Both were seen, m1 only by a waiter that didn't wake the agent for it (waking is off).
+    const inbox = { agent_id: "a/x", messages: [{ ...request("m1"), new: false }, { ...request("m2"), new: false }], events: [] };
+    addPending(env, sessionKey("http://hub.test", "git@github.com:acme/shop.git", hookAgentName({ session_id: "S" }, {})), { agent_id: "a/x", messages: [{ ...request("m1"), new: true }], events: [] });
+    const fetchFn = (async (url: string | URL | Request) =>
+      Response.json(String(url).endsWith("/api/providers") ? { providers: [{ canonicalBase: "github.com", remoteAliases: [] }] } : inbox)) as typeof fetch;
+    const out = await notify({ format: "text", event: "prompt", payload: { session_id: "S" } }, { store: creds, env, fetch: fetchFn, remotes: () => ({ origin: "git@github.com:acme/shop.git" }), branch: () => undefined });
+    expect(out.match(/\[m1/g)).toHaveLength(1);
+    expect(out).toContain("1 new message");
+    expect(out).toContain("1 request you've seen still waits");
+    expect(out.match(/\[m2/g)).toHaveLength(1);
+  });
+
+  it("does nothing with a hook's payload that never arrived whole, but waits a little for a slow one", async () => {
+    const home = tmp();
+    const repo = tmp();
+    spawnSync("git", ["init", "-q", repo]);
+    spawnSync("git", ["-C", repo, "remote", "add", "origin", "git@github.com:acme/shop.git"]);
+    const asked: string[] = [];
+    const fake = createServer((req, res) => {
+      asked.push(req.url!);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(req.url!.endsWith("/api/providers") ? { providers: [{ canonicalBase: "github.com", remoteAliases: [] }] } : { agent_id: "a/x", messages: [], events: [] }));
+    });
+    await new Promise<void>((r) => fake.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
+    new FileCredentialStore(home).set({ hub: url, accessToken: "t", accessExpiresAt: FAR, refreshToken: "r" });
+    const env = { PATH: process.env.PATH, HOME: home, AGENTHUB_HOME: home, AGENTHUB_URL: url, AGENTHUB_CREDENTIAL_STORE: "file", AGENTHUB_KEEPALIVE: "0", AGENTHUB_NO_UPDATE_CHECK: "1" };
+    /** Runs the hook, sending the payload's end after `delay` ms, or never. */
+    const run = async (delay?: number) => {
+      asked.length = 0;
+      rmSync(join(home, "cache"), { recursive: true, force: true });
+      const child = spawn(process.execPath, ["--import", "tsx", join(import.meta.dirname, "..", "src", "cli", "index.ts"), "notify", "--format", "claude-code"], { env, cwd: join(import.meta.dirname, ".."), stdio: ["pipe", "ignore", "ignore"] });
+      child.stdin.on("error", () => {});
+      const payload = JSON.stringify({ session_id: "S", cwd: repo, hook_event_name: "PostToolUse" });
+      child.stdin.write(payload.slice(0, -5));
+      if (delay !== undefined) setTimeout(() => child.stdin.end(payload.slice(-5)), delay);
+      const code = await new Promise((r) => child.on("exit", r));
+      return { code, inbox: asked.filter((u) => u.startsWith("/api/inbox")) };
+    };
+    try {
+      const slow = await run(1200); // starting tsx takes part of this
+      expect(slow.code).toBe(0);
+      expect(slow.inbox).toHaveLength(1);
+      expect(slow.inbox[0]).toContain(`agent_name=${hookAgentName({ session_id: "S" }, {})}`);
+      // Asking without the session's name would read, and mark as seen, another session's messages.
+      expect(await run()).toEqual({ code: 0, inbox: [] });
+    } finally {
+      await new Promise((r) => fake.close(r));
+    }
+  }, 30_000);
 
   it("stays silent off the hub, when signed out, and on errors", async () => {
     const home = tmp();

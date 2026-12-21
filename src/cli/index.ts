@@ -30,31 +30,44 @@ function flag(args: string[], name: string): string | undefined {
   return v;
 }
 
-async function readStdin(timeoutMs: number): Promise<Record<string, unknown> | undefined> {
+/** How long a hook waits for the harness to start sending its payload, and for the rest once some has come. */
+const STDIN_START_MS = 500;
+const STDIN_REST_MS = 2000;
+
+/**
+ * The hook's JSON payload, or undefined when there's none. Rejects when only part of it came in time: without the
+ * session's name in it, a hook would act for the person's latest agent, which may be another session's.
+ */
+async function readStdin(): Promise<Record<string, unknown> | undefined> {
   if (process.stdin.isTTY) return undefined;
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let data = "";
-    const done = () => {
+    const parsed = () => {
       try {
-        resolve(data.trim() ? (JSON.parse(data) as Record<string, unknown>) : undefined);
+        return JSON.parse(data) as Record<string, unknown>;
       } catch {
-        resolve(undefined);
+        return undefined;
       }
     };
-    const t = setTimeout(() => {
+    const finish = (payload: Record<string, unknown> | undefined) => {
+      clearTimeout(timer);
       process.stdin.pause();
-      done();
-    }, timeoutMs);
+      resolve(payload);
+    };
+    let timer = setTimeout(() => {
+      // All of it may be here, from a harness that leaves stdin open.
+      const payload = parsed();
+      if (payload || !data.trim()) return finish(payload);
+      timer = setTimeout(() => {
+        const late = parsed();
+        if (late) finish(late);
+        else reject(new Error("the hook's payload didn't arrive in time"));
+      }, STDIN_REST_MS);
+    }, STDIN_START_MS);
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (c) => (data += c));
-    process.stdin.on("end", () => {
-      clearTimeout(t);
-      done();
-    });
-    process.stdin.on("error", () => {
-      clearTimeout(t);
-      resolve(undefined);
-    });
+    process.stdin.on("end", () => finish(parsed()));
+    process.stdin.on("error", () => finish(undefined));
   });
 }
 
@@ -91,7 +104,7 @@ async function main(argv: string[]): Promise<number> {
     try {
       const format = (flag(args, "--format") ?? "text") as NotifyFormat;
       const event = flag(args, "--event") as NotifyEvent | undefined;
-      const payload = await readStdin(500);
+      const payload = await readStdin();
       // From the Claude Code or Codex plugin: step aside for hooks `agenthub hooks install` wrote.
       if (args.includes("--plugin") && (format === "claude-code" || format === "codex")) {
         const { cliHooksFile } = await import("./hooks.js");
@@ -200,12 +213,7 @@ async function main(argv: string[]): Promise<number> {
       const deliver = flag(args, "--deliver");
       // Kimi Code's Stop hook starts this detached, with the hook's payload in the environment.
       const fromEnv = process.env.AGENTHUB_WAIT_PAYLOAD;
-      let payload: Record<string, unknown> | undefined;
-      try {
-        payload = fromEnv ? (JSON.parse(fromEnv) as Record<string, unknown>) : await readStdin(500);
-      } catch {
-        payload = undefined;
-      }
+      const payload = fromEnv ? (JSON.parse(fromEnv) as Record<string, unknown>) : await readStdin();
       if (args.includes("--plugin")) {
         const { cliHooksFile } = await import("./hooks.js");
         if (cliHooksFile("claude-code", process.cwd())) return 0;

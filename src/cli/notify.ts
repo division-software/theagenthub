@@ -377,8 +377,11 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps, at
   // With an events stream open the harness gets messages from it: no message notices here (and the stream, not this
   // read, hands over directives), but the handle and the card still come.
   const standDown = inbox.events_subscriber === true;
-  const all = standDown ? { ...inbox, messages: [], events: [], directives: [] } : mergeInbox(takePending(env, throttleKey), inbox);
-  const waiting = standDown ? "" : remindWaiting(inbox, event, join(cacheDir(env), `requests-${throttleKey}.json`), now());
+  const kept = standDown ? undefined : takePending(env, throttleKey);
+  const all = standDown ? { ...inbox, messages: [], events: [], directives: [] } : mergeInbox(kept, inbox);
+  // One the waiter kept has been seen as far as the hub knows, but it's news to the agent: it's in the notice as new.
+  const news = new Set(kept?.messages.filter((m) => m.new).map((m) => m.id));
+  const waiting = standDown ? "" : remindWaiting({ ...inbox, messages: inbox.messages.filter((m) => !news.has(m.id)) }, event,join(cacheDir(env), `requests-${throttleKey}.json`), now());
   // At session start, also after a summary or a resume: the agent may not have its handle any more.
   const source = opts.payload?.source;
   const resumed = event === "session-start" && (source === "resume" || source === "compact");
