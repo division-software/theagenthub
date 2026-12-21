@@ -1,5 +1,5 @@
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { migrate } from "../src/db/migrate.js";
 import { PgStore } from "../src/db/pg-store.js";
 import { Sealer } from "../src/db/seal.js";
@@ -406,6 +406,76 @@ function suite(name: string, makeStore: MakeStore) {
       expect((await msgs.sweep()).expired).toBe(1);
       const aliceAgent = await agent(alice, await join(alice, "main"));
       expect((await msgs.inbox(aliceAgent)).messages).toMatchObject([{ type: "reply", subject: "Expired: Two", in_reply_to: two.id, from: "hub" }]);
+    });
+
+    it("counts every decline when agents decline at the same moment", async () => {
+      const { alice, bob, carol } = users;
+      const a = await join(alice, "main");
+      const card = { capabilities: ["db"] };
+      const [b, c, d] = [await join(bob, "main", card), await join(carol, "main", card), await join(carol, "second", card)];
+      const m = (await msgs.send(await agent(alice, a), { to: "cap:db", type: "question", subject: "Index?" })).message;
+      const both = [await agent(bob, b), await agent(carol, c)];
+      // Both have read the message before either of them writes.
+      const getMessage = store.getMessage.bind(store);
+      let reads = 0;
+      let go!: () => void;
+      const read = new Promise<void>((r) => (go = r));
+      store.getMessage = async (id) => {
+        const found = await getMessage(id);
+        if (++reads === 2) go();
+        await read;
+        return found;
+      };
+      try {
+        await Promise.all(both.map((x) => msgs.decline(x, m.id, "busy")));
+      } finally {
+        store.getMessage = getMessage;
+      }
+      expect((await store.getMessage(m.id))!.declinedBy.sort()).toEqual(["bob/shop/main", "carol/shop/main"]);
+      expect((await msgs.decline(await agent(carol, d), m.id, "busy")).status).toBe("declined");
+    });
+
+    it("closes a request only together with the reply that tells its sender", async () => {
+      const { alice, bob } = users;
+      const a = await join(alice, "main");
+      const b = await join(bob, "reviewer");
+      const ask = async (subject: string) => (await msgs.send(await agent(alice, a), { to: "bob/shop/reviewer", type: "question", subject, expiresInHours: 1 })).message;
+      if (store instanceof PgStore) {
+        // Postgres can't store a NUL in refs, so the reply fails: the request is still the agent's to complete.
+        const m = await ask("Refs");
+        await msgs.claim(await agent(bob, b), m.id);
+        await expect(msgs.complete(await agent(bob, b), m.id, "Done", { note: "\u0000" })).rejects.toThrow();
+        expect((await store.getMessage(m.id))?.status).toBe("claimed");
+        expect((await msgs.complete(await agent(bob, b), m.id, "Done")).message.status).toBe("done");
+      }
+
+      // A notice that can't be stored holds up only its own request, which expires with its notice on the next sweep.
+      const [bad, good] = [await ask("Bad"), await ask("Good")];
+      at(61);
+      await join(alice, "main");
+      const insertMessage = store.insertMessage.bind(store);
+      const closeMessage = store.closeMessage?.bind(store);
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      store.insertMessage = async (m) => {
+        if (m.subject === "Expired: Bad") throw new Error("disk full");
+        return insertMessage(m);
+      };
+      store.closeMessage = async (id, ...rest) => {
+        if (id === bad.id) throw new Error("disk full");
+        return closeMessage(id, ...rest);
+      };
+      try {
+        expect(await msgs.sweep()).toMatchObject({ expired: 1 });
+        expect(quiet).toHaveBeenCalledOnce();
+      } finally {
+        store.insertMessage = insertMessage;
+        store.closeMessage = closeMessage;
+        quiet.mockRestore();
+      }
+      expect([(await store.getMessage(bad.id))?.status, (await store.getMessage(good.id))?.status]).toEqual(["pending", "expired"]);
+      expect(await msgs.sweep()).toMatchObject({ expired: 1 });
+      const inbox = await msgs.inbox(await agent(alice, await join(alice, "main")));
+      expect(inbox.messages.map((m) => m.subject)).toEqual(expect.arrayContaining(["Expired: Good", "Expired: Bad"]));
     });
 
     it("keeps projects apart and digests the others", async () => {

@@ -8,7 +8,7 @@ import type {
   NewMessage,
 } from "../messages/types.js";
 import { workerFeedKey } from "../messages/changes.js";
-import { OPEN_STATUSES } from "../messages/types.js";
+import { CLAIMABLE, OPEN_STATUSES } from "../messages/types.js";
 import type { AccessLevel } from "../providers/types.js";
 
 /**
@@ -501,8 +501,12 @@ export interface Store {
   listThread(threadId: string): Promise<Message[]>;
   /** Who sent what to whom in a project since `since`, newest first, without subjects or bodies. For the admin panel. */
   listTraffic(projectKey: string, since: Date, limit: number): Promise<Traffic[]>;
-  /** Marks open messages past their expiry as expired and returns them. */
-  expireMessages(now: Date): Promise<Message[]>;
+  /** Closes a message with its reply to the sender: both are stored, or neither. Undefined if it no longer matches. */
+  closeMessage(id: string, cond: MessageCondition, patch: MessagePatch, reply: NewMessage): Promise<{ message: Message; reply: Message } | undefined>;
+  /** Marks open fyis and replies past their expiry as expired, and returns how many. Requests need `closeMessage`. */
+  expireMessages(now: Date): Promise<number>;
+  /** Open requests past their expiry, whose senders are still to be told, oldest first. */
+  listExpiredRequests(now: Date, limit: number): Promise<Message[]>;
   /**
    * An agent left: its open direct messages go to its person instead (as if sent to `@owner`), and requests it had
    * claimed go back to the pool, so nothing waits on an agent that's gone. They're new to whoever gets them now, in the
@@ -527,6 +531,7 @@ export interface Store {
 export function matchesCondition(m: Message, cond: MessageCondition): boolean {
   if (!cond.statuses.includes(m.status)) return false;
   if (cond.claimedBy !== undefined && m.claimedBy !== cond.claimedBy) return false;
+  if (cond.declines !== undefined && m.declinedBy.length !== cond.declines) return false;
   if (cond.claimExpiredBefore && !(m.claimExpiresAt && m.claimExpiresAt <= cond.claimExpiredBefore)) return false;
   return true;
 }
@@ -1013,16 +1018,25 @@ export class MemoryStore implements Store {
     if (n) this.onChange?.(projectKey);
     return n;
   }
+  async closeMessage(id: string, cond: MessageCondition, patch: MessagePatch, reply: NewMessage) {
+    const message = await this.updateMessage(id, cond, patch);
+    return message && { message, reply: await this.insertMessage(reply) };
+  }
   async expireMessages(now: Date) {
-    const out: Message[] = [];
+    let n = 0;
     for (const m of this.messages.values()) {
-      if (OPEN_STATUSES.includes(m.status) && m.expiresAt <= now) {
-        const next = applyPatch(m, { status: "expired", closedAt: now });
-        this.messages.set(m.id, next);
-        out.push(next);
-      }
+      if (!OPEN_STATUSES.includes(m.status) || m.expiresAt > now || CLAIMABLE.has(m.type)) continue;
+      this.messages.set(m.id, applyPatch(m, { status: "expired", closedAt: now }));
+      n++;
     }
-    return out;
+    return n;
+  }
+  async listExpiredRequests(now: Date, limit: number) {
+    return [...this.messages.values()]
+      .filter((m) => OPEN_STATUSES.includes(m.status) && m.expiresAt <= now && CLAIMABLE.has(m.type))
+      .sort((a, b) => a.seq - b.seq)
+      .slice(0, limit)
+      .map((m) => ({ ...m }));
   }
   async addEvent(e: Omit<HubEvent, "seq">) {
     const ev = { ...e, seq: ++this.seq };

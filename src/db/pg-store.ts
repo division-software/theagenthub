@@ -14,6 +14,7 @@ import {
   type OAuthClient,
   type RefreshToken,
 } from "../auth/store.js";
+import { CLAIMABLE } from "../messages/types.js";
 import type { AuditEntry, HubEvent, InboxQuery, Message, MessageCondition, MessagePatch, NewMessage } from "../messages/types.js";
 import { mergeActivity } from "../projects/store.js";
 import type { ActivityEntry, Agent, AgentPatch, Approval, ApprovalState, AutoStart, Feedback, Directive, DirectiveState, LauncherCommand, LinkedAccount, Machine, Membership, Project, ProjectNote, RemovedProject, RetiredReason, Store, Traffic, Trigger, TriggerEvent, Worker, WorkerLogEvent } from "../projects/store.js";
@@ -28,8 +29,8 @@ export class PgStore implements Store, AuthStore {
     private readonly sealer: Sealer,
   ) {}
 
-  private async one(sql: string, params: unknown[] = []): Promise<Row | undefined> {
-    return (await this.pool.query(sql, params)).rows[0];
+  private async one(sql: string, params: unknown[] = [], db: Pool | PoolClient = this.pool): Promise<Row | undefined> {
+    return (await db.query(sql, params)).rows[0];
   }
 
   /** Message bodies and results are sealed at rest, like code-host tokens. */
@@ -691,7 +692,11 @@ export class PgStore implements Store, AuthStore {
 
   // ------------------------------------------------------------ messages and events
 
-  async insertMessage(m: NewMessage): Promise<Message> {
+  insertMessage(m: NewMessage): Promise<Message> {
+    return this.storeMessage(m, this.pool);
+  }
+
+  private async storeMessage(m: NewMessage, db: Pool | PoolClient): Promise<Message> {
     const r = await this.one(
       `INSERT INTO messages (id, project_key, from_agent_id, from_user_id, to_addr, to_kind, to_value, type, priority, subject, body,
                              refs, status, claimed_by, claimed_by_user_id, claim_expires_at, declined_by, thread_id, in_reply_to,
@@ -723,6 +728,7 @@ export class PgStore implements Store, AuthStore {
         m.expiresAt,
         m.closedAt ?? null,
       ],
+      db,
     );
     return this.messageRow(r!);
   }
@@ -756,7 +762,18 @@ export class PgStore implements Store, AuthStore {
     return r.rowCount ?? 0;
   }
 
-  async updateMessage(id: string, cond: MessageCondition, patch: MessagePatch): Promise<Message | undefined> {
+  updateMessage(id: string, cond: MessageCondition, patch: MessagePatch): Promise<Message | undefined> {
+    return this.patchMessage(id, cond, patch, this.pool);
+  }
+
+  async closeMessage(id: string, cond: MessageCondition, patch: MessagePatch, reply: NewMessage): Promise<{ message: Message; reply: Message } | undefined> {
+    return this.tx(async (c) => {
+      const message = await this.patchMessage(id, cond, patch, c);
+      return message && { message, reply: await this.storeMessage(reply, c) };
+    });
+  }
+
+  private async patchMessage(id: string, cond: MessageCondition, patch: MessagePatch, db: Pool | PoolClient): Promise<Message | undefined> {
     const sets: string[] = [];
     const params: unknown[] = [id, cond.statuses];
     const set = (col: string, v: unknown) => {
@@ -777,11 +794,15 @@ export class PgStore implements Store, AuthStore {
       params.push(cond.claimedBy);
       where.push(`claimed_by = $${params.length}`);
     }
+    if (cond.declines !== undefined) {
+      params.push(cond.declines);
+      where.push(`cardinality(declined_by) = $${params.length}`);
+    }
     if (cond.claimExpiredBefore) {
       params.push(cond.claimExpiredBefore);
       where.push(`claim_expires_at <= $${params.length}`);
     }
-    const r = await this.one(`UPDATE messages SET ${sets.join(", ")} WHERE ${where.join(" AND ")} RETURNING *`, params);
+    const r = await this.one(`UPDATE messages SET ${sets.join(", ")} WHERE ${where.join(" AND ")} RETURNING *`, params, db);
     return r && this.messageRow(r);
   }
 
@@ -831,11 +852,19 @@ export class PgStore implements Store, AuthStore {
     return rows.map((r) => this.messageRow(r));
   }
 
-  async expireMessages(now: Date): Promise<Message[]> {
-    const { rows } = await this.pool.query(
+  async expireMessages(now: Date): Promise<number> {
+    const r = await this.pool.query(
       `UPDATE messages SET status = 'expired', closed_at = $1, claim_expires_at = NULL
-       WHERE status IN ('pending', 'claimed') AND expires_at <= $1 RETURNING *`,
-      [now],
+       WHERE status IN ('pending', 'claimed') AND expires_at <= $1 AND type <> ALL($2)`,
+      [now, [...CLAIMABLE]],
+    );
+    return r.rowCount ?? 0;
+  }
+
+  async listExpiredRequests(now: Date, limit: number): Promise<Message[]> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM messages WHERE status IN ('pending', 'claimed') AND expires_at <= $1 AND type = ANY($2) ORDER BY seq LIMIT $3`,
+      [now, [...CLAIMABLE], limit],
     );
     return rows.map((r) => this.messageRow(r));
   }

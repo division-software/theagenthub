@@ -68,6 +68,8 @@ export interface MessageCondition {
   claimedBy?: string;
   /** Only match a claim whose lease ran out before this time. */
   claimExpiredBefore?: Date;
+  /** Only match while this many agents have declined it, so two declines at once don't lose one. */
+  declines?: number;
 }
 
 /** Coarse inbox query; the service applies the card-dependent rules on top. */

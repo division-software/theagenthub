@@ -8,6 +8,7 @@ import { capsOf, cardNudge, describeAgent, describeChange, lastActiveOf, nudgedC
 import { RateLimiter } from "./rate-limit.js";
 import {
   CLAIMABLE,
+  OPEN_STATUSES,
   type AddressKind,
   type HubEvent,
   type Message,
@@ -730,15 +731,15 @@ export class MessagingService {
     };
   }
 
-  /** A hub-generated reply in the sender's thread: results, declines and expiries. */
-  private async replyTo(original: Message, from: { agentId: string; userId: string; projectKey: string }, subject: string, body: string, refs: Record<string, unknown> = {}) {
+  /** A hub-generated reply in the sender's thread: results, declines and expiries. Stored with `closeMessage`. */
+  private async replyTo(original: Message, from: { agentId: string; userId: string }, subject: string, body: string, refs: Record<string, unknown> = {}): Promise<NewMessage> {
     const now = this.now();
     // To the agent that asked, or, when it has left since, to its person: any of their agents on the project.
     // A person's own message (`@login`, from their dashboard) has no agent to answer: the reply goes to `@login`.
     const owner = original.fromAgentId.startsWith("@") ? original.fromAgentId.slice(1) : ownerOf({ agentId: original.fromAgentId });
     const asker = await this.store.getAgent(original.fromUserId, original.projectKey, original.fromAgentId.split("/").pop()!);
     const to = asker || original.fromAgentId === "hub" ? { to: original.fromAgentId, toKind: "agent" as const, toValue: original.fromAgentId } : { to: `@${owner}`, toKind: "user" as const, toValue: owner };
-    return this.store.insertMessage({
+    return {
       id: `msg_${randomBytes(16).toString("base64url")}`,
       projectKey: original.projectKey,
       fromAgentId: from.agentId,
@@ -755,7 +756,7 @@ export class MessagingService {
       inReplyTo: original.id,
       createdAt: now,
       expiresAt: new Date(now.getTime() + DEFAULT_TTL_H.reply * 3600e3),
-    });
+    };
   }
 
   // ------------------------------------------------------------ visibility
@@ -1056,24 +1057,34 @@ export class MessagingService {
     const m = await this.load(agent, id);
     if (!CLAIMABLE.has(m.type) || m.toKind === "all") throw new MessagingError("NOT_CLAIMABLE", `${m.type} messages can't be completed`);
     const patch = { status: "done" as const, result, closedAt: now, claimExpiresAt: null };
-    let done = await this.store.updateMessage(id, { statuses: ["claimed"], claimedBy: agent.agentId }, patch);
+    const reply = await this.replyTo(m, agent, `Re: ${m.subject}`, result, refs);
+    let done = await this.store.closeMessage(id, { statuses: ["claimed"], claimedBy: agent.agentId }, patch, reply);
     // Completing an unclaimed request addressed to you claims and finishes it in one step.
     if (!done && m.status === "pending" && this.eligible(m, agent)) {
-      done = await this.store.updateMessage(id, { statuses: ["pending"] }, { ...patch, claimedBy: agent.agentId, claimedByUserId: agent.userId });
+      done = await this.store.closeMessage(id, { statuses: ["pending"] }, { ...patch, claimedBy: agent.agentId, claimedByUserId: agent.userId }, reply);
     }
     if (!done) {
       const cur = (await this.store.getMessage(id)) ?? m;
       throw cur.status === "pending" || cur.status === "claimed" ? notClaimed() : this.closed(cur);
     }
-    const reply = await this.replyTo(done, agent, `Re: ${done.subject}`, result, refs);
-    await this.auditMsg(agent, "complete", done);
-    return { message: done, reply };
+    await this.auditMsg(agent, "complete", done.message);
+    return done;
   }
 
   async decline(agent: Agent, id: string, reason: string): Promise<{ status: Message["status"] }> {
     checkSizes(reason.slice(0, MAX_SUBJECT), "", undefined);
-    const now = this.now();
-    const m = await this.load(agent, id);
+    // Another agent may decline it at the same moment: then look again, so both count.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const next = await this.declineOnce(agent, await this.load(agent, id), reason);
+      if (!next) continue;
+      await this.auditMsg(agent, "decline", next);
+      return { status: next.status };
+    }
+    throw new MessagingError("ALREADY_CLAIMED", "the message changed while declining; check it again");
+  }
+
+  /** Undefined when the message changed since `m` was read. */
+  private async declineOnce(agent: Agent, m: Message, reason: string): Promise<Message | undefined> {
     if (!CLAIMABLE.has(m.type) || m.toKind === "all") throw new MessagingError("NOT_CLAIMABLE", `${m.type} messages can't be declined`);
     const mine = m.status === "claimed" && m.claimedBy === agent.agentId;
     if (!mine && !(m.status === "pending" && this.eligible(m, agent))) {
@@ -1082,18 +1093,12 @@ export class MessagingService {
     const declinedBy = [...m.declinedBy, agent.agentId];
     // A direct request goes back to its sender; others go back to the pool, until too many agents said no.
     const final = m.toKind === "agent" || declinedBy.length >= MAX_DECLINES;
-    const cond = mine ? { statuses: ["claimed" as const], claimedBy: agent.agentId } : { statuses: ["pending" as const] };
-    const next = await this.store.updateMessage(
-      id,
-      cond,
-      final
-        ? { status: "declined", declinedBy, closedAt: now, claimExpiresAt: null }
-        : { status: "pending", declinedBy, claimedBy: null, claimedByUserId: null, claimExpiresAt: null, ...(mine ? { reoffer: true } : {}) },
-    );
-    if (!next) throw new MessagingError("ALREADY_CLAIMED", "the message changed while declining; check it again");
-    if (final) await this.replyTo(next, agent, `Declined: ${m.subject}`, `${agent.agentId} declined: ${reason}`);
-    await this.auditMsg(agent, "decline", next);
-    return { status: next.status };
+    const cond = { declines: m.declinedBy.length, ...(mine ? { statuses: ["claimed" as const], claimedBy: agent.agentId } : { statuses: ["pending" as const] }) };
+    if (final) {
+      const reply = await this.replyTo(m, agent, `Declined: ${m.subject}`, `${agent.agentId} declined: ${reason}`);
+      return (await this.store.closeMessage(m.id, cond, { status: "declined", declinedBy, closedAt: this.now(), claimExpiresAt: null }, reply))?.message;
+    }
+    return this.store.updateMessage(m.id, cond, { status: "pending", declinedBy, claimedBy: null, claimedByUserId: null, claimExpiresAt: null, ...(mine ? { reoffer: true } : {}) });
   }
 
   async cancel(agent: Agent, id: string): Promise<void> {
@@ -1144,15 +1149,24 @@ export class MessagingService {
   /** Expires messages (telling senders) and publishes `agent_left` for agents gone quiet. */
   async sweep(): Promise<{ expired: number; offline: number }> {
     const now = this.now();
-    const expired = await this.store.expireMessages(now);
-    for (const m of expired) {
-      if (CLAIMABLE.has(m.type) && m.toKind !== "all") {
-        await this.replyTo(m, { agentId: "hub", userId: "hub", projectKey: m.projectKey }, `Expired: ${m.subject}`, "Nobody completed this before it expired.");
-      }
-    }
+    const expired = (await this.store.expireMessages(now)) + (await this.expireRequests(now));
     const stale = await this.store.markStaleAgents(new Date(now.getTime() - OFFLINE_MS));
     for (const a of stale) await this.event(a, "agent_left", `${a.agentId} went offline`);
-    return { expired: expired.length, offline: stale.length };
+    return { expired, offline: stale.length };
+  }
+
+  /** Each request closes together with the notice to its sender. One that fails waits for the next sweep. */
+  private async expireRequests(now: Date): Promise<number> {
+    let expired = 0;
+    for (const m of await this.store.listExpiredRequests(now, EXPIRE_BATCH)) {
+      try {
+        const notice = await this.replyTo(m, { agentId: "hub", userId: "hub" }, `Expired: ${m.subject}`, "Nobody completed this before it expired.");
+        if (await this.store.closeMessage(m.id, { statuses: OPEN_STATUSES }, { status: "expired", closedAt: now, claimExpiresAt: null }, notice)) expired++;
+      } catch (err) {
+        console.error(`message ${m.id} couldn't be expired`, err);
+      }
+    }
+    return expired;
   }
 
   async purge(): Promise<void> {
@@ -1182,6 +1196,9 @@ export interface QueueEntry {
   createdAt: Date;
   expiresAt: Date;
 }
+
+/** Requests one sweep expires; the next, a minute later, takes the rest. */
+const EXPIRE_BATCH = 1000;
 
 const EVENT_VERB: Record<HubEvent["kind"], string> = { agent_joined: "joined", agent_left: "left", card_changed: "updated its card" };
 

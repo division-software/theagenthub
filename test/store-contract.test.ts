@@ -521,6 +521,27 @@ function contract(name: string, make: () => Promise<Both>) {
       expect(await s.countNotes("github:910")).toBe(2);
     });
 
+    it("closes a message with its reply, or not at all, and expires the rest by itself", async () => {
+      const base = { projectKey: "github:101", fromAgentId: "bob/shop/x", fromUserId: "u-b", to: "nia/shop/c", toKind: "agent" as const, toValue: "nia/shop/c", priority: "low" as const, subject: "s", body: "b", refs: {}, status: "pending" as const, declinedBy: [], createdAt: t0, expiresAt: t0 };
+      const ask = await s.insertMessage({ ...base, id: "msg_c1", type: "question", threadId: "c1" });
+      await s.insertMessage({ ...base, id: "msg_c2", type: "fyi", threadId: "c2" });
+      const reply = { ...base, id: "msg_c3", type: "reply" as const, threadId: "c1", inReplyTo: "msg_c1" };
+      const later = new Date(t0.getTime() + 1000);
+      expect((await s.listExpiredRequests(later, 10)).map((m) => m.id)).toContain("msg_c1");
+      expect((await s.listExpiredRequests(later, 10)).map((m) => m.id)).not.toContain("msg_c2");
+      expect(await s.expireMessages(later)).toBeGreaterThan(0);
+      expect((await s.getMessage("msg_c2"))?.status).toBe("expired");
+      expect((await s.getMessage("msg_c1"))?.status).toBe("pending");
+
+      const patch = { status: "expired" as const, closedAt: later };
+      expect(await s.closeMessage("msg_c1", { statuses: ["claimed"] }, patch, reply)).toBeUndefined();
+      expect(await s.closeMessage("msg_c1", { statuses: ["pending"], declines: 1 }, patch, reply)).toBeUndefined();
+      expect(await s.getMessage("msg_c3")).toBeUndefined();
+      const closed = (await s.closeMessage("msg_c1", { statuses: ["pending"], declines: 0 }, patch, reply))!;
+      expect([closed.message.status, closed.reply.id]).toEqual(["expired", "msg_c3"]);
+      expect(closed.reply.seq).toBeGreaterThan(ask.seq);
+    });
+
     it("hands a departed agent's open messages to its person, and puts its claims back in the pool", async () => {
       const base = { projectKey: "github:101", fromAgentId: "bob/shop/x", fromUserId: "u-b", type: "question" as const, priority: "low" as const, subject: "s", body: "b", refs: {}, declinedBy: [], createdAt: t0, expiresAt: new Date(t0.getTime() + 3600e3) };
       await s.insertMessage({ ...base, id: "msg_h1", to: "nia/shop/gone", toKind: "agent", toValue: "nia/shop/gone", status: "pending", threadId: "h1" });
