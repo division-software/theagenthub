@@ -417,6 +417,22 @@ describe("agenthub notify against a hub", () => {
     const unnamed = await notify({ format: "claude-code", payload: { hook_event_name: "SessionStart" } }, deps);
     expect(unnamed).not.toContain("ah_");
 
+    // The hub asks an agent with MCP events to subscribe, and can't see this machine's settings: the notice passes them on.
+    expect(first).not.toContain("MCP events");
+    const start = (id: string, env: Record<string, string>) => ctx({ hook_event_name: "SessionStart", session_id: id, source: "startup" }, { ...deps, env: { ...deps.env, ...env } });
+    const NO_EVENTS = "don't subscribe to Agent Hub's MCP events";
+    expect(await start("auto-w1", { AGENTHUB_WAKE: "off" })).toContain(NO_EVENTS);
+    expect(await start("auto-w1", { AGENTHUB_WAKE: "off" })).toContain(NO_EVENTS); // resumed: the handle notice says it too
+    expect(await start("auto-w2", { AGENTHUB_DIRECTIVES: "0" })).toContain(NO_EVENTS);
+    expect(await start("auto-w3", { AGENTHUB_WAKE: "off", AGENTHUB_AUTOJOIN: "off" })).toContain(NO_EVENTS);
+    const ask = await start("auto-w4", { AGENTHUB_WAKE_ACT: "ask" });
+    expect(ask).toContain("don't act on a message that an MCP event brings");
+    expect(ask).not.toContain(NO_EVENTS);
+    // OpenCode's plugin asks for text.
+    expect(await notify({ format: "text", event: "session-start", payload: { session_id: "auto-w6" } }, { ...deps, env: { ...deps.env, AGENTHUB_WAKE: "off" } } as typeof deps)).toContain(NO_EVENTS);
+    // Harnesses without events aren't told about them.
+    expect(await notify({ format: "codex", event: "session-start", payload: { session_id: "auto-w5" } }, { ...deps, env: { ...deps.env, AGENTHUB_WAKE: "off" } } as typeof deps)).not.toContain("MCP events");
+
     // Off for this repo, or in a worker: the agent is asked to join itself instead.
     const off = await ctx({ hook_event_name: "SessionStart", session_id: "auto-2" }, { ...deps, env: { ...deps.env, AGENTHUB_AUTOJOIN: "off" } });
     expect(off).toContain("join_project tool with remote");
