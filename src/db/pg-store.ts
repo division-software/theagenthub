@@ -968,8 +968,8 @@ export class PgStore implements Store, AuthStore {
     );
   }
 
-  async putAccessToken(t: AccessToken): Promise<void> {
-    await this.pool.query(
+  async putAccessToken(t: AccessToken, db: Pool | PoolClient = this.pool): Promise<void> {
+    await db.query(
       "INSERT INTO access_tokens (token_hash, user_id, client_id, scope, resource, family_id, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
       [t.tokenHash, t.userId, t.clientId, t.scope, t.resource, t.familyId, t.expiresAt],
     );
@@ -990,13 +990,29 @@ export class PgStore implements Store, AuthStore {
     );
   }
 
-  async putRefreshToken(t: RefreshToken): Promise<void> {
-    await this.pool.query(
+  async putRefreshToken(t: RefreshToken, db: Pool | PoolClient = this.pool): Promise<void> {
+    await db.query(
       `INSERT INTO refresh_tokens (token_hash, user_id, client_id, scope, resource, family_id, expires_at, rotated_at, revoked)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (token_hash) DO UPDATE SET rotated_at = EXCLUDED.rotated_at, revoked = EXCLUDED.revoked`,
       [t.tokenHash, t.userId, t.clientId, t.scope, t.resource, t.familyId, t.expiresAt, t.rotatedAt ?? null, t.revoked],
     );
+  }
+
+  async renewTokens(tokenHash: string, at: Date, access: AccessToken, refresh: RefreshToken): Promise<boolean> {
+    return this.tx(async (c) => {
+      await this.lockFamily(c, refresh.familyId);
+      const rotated = await c.query("UPDATE refresh_tokens SET rotated_at = COALESCE(rotated_at, $2) WHERE token_hash = $1 AND NOT revoked", [tokenHash, at]);
+      if (!rotated.rowCount) return false;
+      await this.putAccessToken(access, c);
+      await this.putRefreshToken(refresh, c);
+      return true;
+    });
+  }
+
+  /** One renewal or revocation of a token family at a time, so a renewal can't add tokens a revocation doesn't see. */
+  private async lockFamily(c: PoolClient, familyId: string): Promise<void> {
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`token-family:${familyId}`]);
   }
 
   async getRefreshToken(tokenHash: string): Promise<RefreshToken | undefined> {
@@ -1055,8 +1071,11 @@ export class PgStore implements Store, AuthStore {
   }
 
   async revokeFamily(familyId: string): Promise<void> {
-    await this.pool.query("DELETE FROM access_tokens WHERE family_id = $1", [familyId]);
-    await this.pool.query("UPDATE refresh_tokens SET revoked = true WHERE family_id = $1", [familyId]);
+    await this.tx(async (c) => {
+      await this.lockFamily(c, familyId);
+      await c.query("DELETE FROM access_tokens WHERE family_id = $1", [familyId]);
+      await c.query("UPDATE refresh_tokens SET revoked = true WHERE family_id = $1", [familyId]);
+    });
   }
 
   async putDeviceGrant(g: DeviceGrant): Promise<void> {

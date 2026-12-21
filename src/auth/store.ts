@@ -155,6 +155,11 @@ export interface AuthStore {
 
   putRefreshToken(t: RefreshToken): Promise<void>;
   getRefreshToken(tokenHash: string): Promise<RefreshToken | undefined>;
+  /**
+   * Trades a refresh token for new tokens of its family, in one step: marks it rotated (keeping an earlier time) and
+   * stores the new ones. False, storing nothing, when it's unknown or was revoked, however recently.
+   */
+  renewTokens(tokenHash: string, at: Date, access: AccessToken, refresh: RefreshToken): Promise<boolean>;
   /** Revokes every access and refresh token of a family (reuse detection, logout). */
   revokeFamily(familyId: string): Promise<void>;
   /**
@@ -255,6 +260,14 @@ export class MemoryAuthStore implements AuthStore {
   }
   async getRefreshToken(tokenHash: string) {
     return this.refresh.get(tokenHash);
+  }
+  async renewTokens(tokenHash: string, at: Date, access: AccessToken, refresh: RefreshToken) {
+    const t = this.refresh.get(tokenHash);
+    if (!t || t.revoked) return false;
+    this.refresh.set(tokenHash, { ...t, rotatedAt: t.rotatedAt ?? at });
+    this.access.set(access.tokenHash, access);
+    this.refresh.set(refresh.tokenHash, refresh);
+    return true;
   }
   async listGrants(userId: string, resource: string, now: Date) {
     const latest = new Map<string, Grant>();

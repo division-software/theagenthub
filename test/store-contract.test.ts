@@ -603,6 +603,40 @@ function contract(name: string, make: () => Promise<Both>, old: (projectKey: str
       expect((await s.getRefreshToken("r1"))?.revoked).toBe(true);
     });
 
+    it("renews a sign-in, but never after it was revoked", async () => {
+      const at = (ms: number) => new Date(t0.getTime() + ms);
+      const base = { userId: "u", clientId: "c", scope: "agenthub", resource: "renew", familyId: "fam_renew", expiresAt: at(3600e3) };
+      const next = (n: string) => ({ access: { ...base, tokenHash: `ra${n}` }, refresh: { ...base, tokenHash: `rr${n}`, revoked: false } });
+      await s.putRefreshToken({ ...base, tokenHash: "rr0", revoked: false });
+      expect(await s.renewTokens("rr0", at(1000), next("1").access, next("1").refresh)).toBe(true);
+      expect((await s.getRefreshToken("rr0"))?.rotatedAt?.toISOString()).toBe(at(1000).toISOString());
+      expect(await s.getAccessToken("ra1")).toMatchObject({ familyId: "fam_renew" });
+      // Within the grace window: it renews again, but the window doesn't start over.
+      expect(await s.renewTokens("rr0", at(2000), next("2").access, next("2").refresh)).toBe(true);
+      expect((await s.getRefreshToken("rr0"))?.rotatedAt?.toISOString()).toBe(at(1000).toISOString());
+      await s.revokeFamily("fam_renew");
+      expect(await s.renewTokens("rr0", at(3000), next("3").access, next("3").refresh)).toBe(false);
+      expect(await s.renewTokens("rr2", at(3000), next("3").access, next("3").refresh)).toBe(false);
+      expect(await s.getAccessToken("ra3")).toBeUndefined();
+      expect(await s.getRefreshToken("rr3")).toBeUndefined();
+      expect(await s.renewTokens("none", at(3000), next("3").access, next("3").refresh)).toBe(false);
+    });
+
+    it("leaves nothing of a sign-in that's revoked while it renews", async () => {
+      for (let i = 0; i < 25; i++) {
+        const base = { userId: "u", clientId: "c", scope: "agenthub", resource: `race${i}`, familyId: `fam_race${i}`, expiresAt: new Date(t0.getTime() + 3600e3) };
+        await s.putRefreshToken({ ...base, tokenHash: `race${i}-0`, revoked: false });
+        await Promise.all([
+          s.renewTokens(`race${i}-0`, t0, { ...base, tokenHash: `race${i}-a` }, { ...base, tokenHash: `race${i}-1`, revoked: false }),
+          s.renewTokens(`race${i}-0`, t0, { ...base, tokenHash: `race${i}-b` }, { ...base, tokenHash: `race${i}-2`, revoked: false }),
+          s.revokeFamily(base.familyId),
+        ]);
+        expect(await s.listGrants("u", base.resource, t0)).toEqual([]);
+        expect(await s.getAccessToken(`race${i}-a`)).toBeUndefined();
+        expect(await s.getAccessToken(`race${i}-b`)).toBeUndefined();
+      }
+    });
+
     it("lists a user's accounts on one code-host instance, with the usernames last seen", async () => {
       const u = await s.createUser("ident-user", t0);
       await s.linkIdentity(u.id, { instanceId: "github", providerUserId: "7", username: "Old-Name" });

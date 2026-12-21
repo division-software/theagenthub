@@ -574,6 +574,24 @@ describe("launcher token exchange", () => {
     return [m.access.size, m.refresh.size, [...m.refresh.values()].filter((t) => t.revoked || t.rotatedAt).length];
   }
 
+  it("doesn't bring back a sign-in that's revoked while it's being refreshed", async () => {
+    const cli = await deviceSignIn("alice-code");
+    const { userId, familyId } = (await tokenRecord(cli.access_token))!;
+    const read = authStore.getRefreshToken.bind(authStore);
+    const spy = vi.spyOn(authStore, "getRefreshToken").mockImplementationOnce(async (hash) => {
+      const t = await read(hash);
+      const before = t && { ...t };
+      await authStore.revokeFamily(familyId); // disconnected just after the refresh request read its token
+      return before;
+    });
+    const res = await refresh(cli.refresh_token);
+    spy.mockRestore();
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("invalid_grant");
+    expect((await authStore.listGrants(userId, authServer.resource, clock)).map((g) => g.familyId)).not.toContain(familyId);
+    expect((await refresh(cli.refresh_token)).status).toBe(400);
+  });
+
   it("exchanges a CLI sign-in's refresh token for a launcher credential of the same person, as its own grant", async () => {
     const cli = await deviceSignIn("alice-code");
     const cliRec = (await tokenRecord(cli.access_token))!;

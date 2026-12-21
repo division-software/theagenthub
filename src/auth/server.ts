@@ -852,10 +852,13 @@ export class AuthServer {
             await this.revokeReused(presented);
             return oauthError(res, 400, "invalid_grant", "refresh token was already used; sign in again");
           }
-        } else {
-          await this.d.auth.putRefreshToken({ ...presented, rotatedAt: now });
         }
-        return json(res, 200, await this.issue(presented.userId, client.clientId, presented.scope, presented.resource, presented.familyId), noStore);
+        const next = this.newTokens(presented.userId, client.clientId, presented.scope, presented.resource, presented.familyId);
+        // Revoked since it was read above: a sign-in the person ended must not come back.
+        if (!(await this.d.auth.renewTokens(presented.tokenHash, now, next.access, next.refresh))) {
+          return oauthError(res, 400, "invalid_grant", "refresh token is invalid");
+        }
+        return json(res, 200, next.answer, noStore);
       }
 
       case "urn:ietf:params:oauth:grant-type:device_code": {
@@ -982,29 +985,23 @@ export class AuthServer {
   }
 
   private async issue(userId: string, clientId: string, scope: string, resource: string, familyId: string) {
+    const t = this.newTokens(userId, clientId, scope, resource, familyId);
+    await this.d.auth.putAccessToken(t.access);
+    await this.d.auth.putRefreshToken(t.refresh);
+    return t.answer;
+  }
+
+  /** An access and a refresh token, not stored yet, and the token endpoint's answer that carries them. */
+  private newTokens(userId: string, clientId: string, scope: string, resource: string, familyId: string) {
     const now = this.now().getTime();
     const access = randomToken("aha_", 32);
     const refresh = randomToken("ahr_", 32);
-    await this.d.auth.putAccessToken({
-      tokenHash: sha256(access),
-      userId,
-      clientId,
-      scope,
-      resource,
-      familyId,
-      expiresAt: new Date(now + ACCESS_TTL_S * 1000),
-    });
-    await this.d.auth.putRefreshToken({
-      tokenHash: sha256(refresh),
-      userId,
-      clientId,
-      scope,
-      resource,
-      familyId,
-      expiresAt: new Date(now + REFRESH_TTL_S * 1000),
-      revoked: false,
-    });
-    return { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_S, refresh_token: refresh, scope };
+    const both = { userId, clientId, scope, resource, familyId };
+    return {
+      access: { ...both, tokenHash: sha256(access), expiresAt: new Date(now + ACCESS_TTL_S * 1000) },
+      refresh: { ...both, tokenHash: sha256(refresh), expiresAt: new Date(now + REFRESH_TTL_S * 1000), revoked: false },
+      answer: { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_S, refresh_token: refresh, scope },
+    };
   }
 
   // ------------------------------------------------------------ helpers
