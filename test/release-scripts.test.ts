@@ -78,3 +78,41 @@ describe("scripts/publish-npm.sh", () => {
     expect(publish("0.1.0", "")).toBe("publish --access public"); // the first ever
   });
 });
+
+describe("scripts/deploy-hub.sh", () => {
+  it("restarts Caddy when the release changed its Caddyfile, which it doesn't see by itself, and only then", () => {
+    const from = withTags(["v1.0.0", "v1.0.1", "v1.1.0"], (dir, v) => {
+      mkdirSync(join(dir, "deploy", "server"), { recursive: true });
+      writeFileSync(join(dir, "deploy", "server", "version"), v);
+      writeFileSync(join(dir, "deploy", "server", "Caddyfile"), v === "v1.1.0" ? "new\n" : "old\n");
+    });
+    const box = mkdtempSync(join(tmpdir(), "server-"));
+    const server = join(box, "agenthub");
+    execFileSync("git", ["clone", "-q", from, server], { stdio: "pipe" });
+    git(server, "checkout", "-q", "--detach", "v1.0.0");
+    const log = join(box, "docker.log");
+    // ssh runs the command here, on the "server".
+    stub(join(box, "bin"), "ssh", `for a; do last=$a; done; exec sh -c "$last"`);
+    // The Caddyfile Caddy's container has: the one from when it started, whatever git did to the file since.
+    const mounted = join(box, "mounted");
+    writeFileSync(mounted, "old\n");
+    stub(join(box, "bin"), "docker", `echo "$@" >> "${log}"\ncase "$*" in "compose up"*) exit "\${UNHEALTHY:-0}";; "compose exec -T caddy cat"*) cat "${mounted}";; "compose restart caddy") cp Caddyfile "${mounted}";; esac`);
+    const deploy = (tag: string, unhealthy = "0") => {
+      writeFileSync(log, "");
+      const r = spawnSync("sh", [join(repo, "scripts", "deploy-hub.sh"), "box", tag], { cwd: from, env: { ...process.env, HUB_ROOT: server, UNHEALTHY: unhealthy, PATH: `${join(box, "bin")}:${process.env.PATH}` }, encoding: "utf8" });
+      expect(r.status === 0, r.stderr).toBe(unhealthy === "0");
+      expect(readFileSync(join(server, "deploy", "server", "version"), "utf8")).toBe(tag);
+      return readFileSync(log, "utf8").trim().split("\n");
+    };
+    expect(deploy("v1.0.1")).not.toContain("compose restart caddy");
+    // One that stopped at the healthcheck, then ran again: still restarted.
+    expect(deploy("v1.1.0", "1")).not.toContain("compose restart caddy");
+    const calls = deploy("v1.1.0");
+    expect(calls).toContain("compose restart caddy");
+    expect(calls.indexOf("compose restart caddy")).toBeGreaterThan(calls.findIndex((c) => c.startsWith("compose up")));
+    expect(deploy("v1.1.0")).not.toContain("compose restart caddy"); // again, nothing changed
+    // Where the container does see the new file, Caddy still hasn't read it.
+    writeFileSync(mounted, "old\n");
+    expect(deploy("v1.0.1")).toContain("compose restart caddy");
+  });
+});
