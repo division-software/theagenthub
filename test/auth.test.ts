@@ -406,6 +406,17 @@ describe("consent for web apps", () => {
     webClient = ((await res.json()) as { client_id: string }).client_id;
   });
 
+  it("shows a refused request here instead of sending the browser to an https redirect", async () => {
+    const good = { response_type: "code", client_id: webClient, redirect_uri: webRedirect, code_challenge: s256(verifier), code_challenge_method: "S256" };
+    // Anyone can register an app, so an error redirect would let a hub link lead to any site, before anyone signed in.
+    for (const wrong of [{ response_type: "token" }, { code_challenge_method: "plain" }, { resource: "https://other.example/mcp" }]) {
+      const res = await get(`/oauth/authorize?${new URLSearchParams({ ...good, ...wrong })}`);
+      expect(res.status).toBe(400);
+      expect(res.headers.get("location")).toBeNull();
+      expect(await res.text()).toContain("Request refused");
+    }
+  });
+
   it("asks before issuing a code to an https redirect, and issues it only after Allow", async () => {
     const { callback, session } = await signInTo(webClient, webRedirect);
     expect(callback.status).toBe(200);

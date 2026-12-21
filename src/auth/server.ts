@@ -356,7 +356,12 @@ export class AuthServer {
     if (!redirectMatches(client.redirectUris, redirectUri)) return html(res, 400, messagePage("Bad redirect", "The app's redirect address is not registered."));
 
     const state = p.get("state") ?? undefined;
-    const fail = (error: string, description: string) => redirect(res, withParams(redirectUri, { error, error_description: description, state }));
+    // Anyone can register an app, so only a redirect to this machine gets the error: to a website, before anyone signed
+    // in, it would make the hub's address lead wherever that app likes (RFC 9700 §4.11.2).
+    const fail = (error: string, description: string) =>
+      isLoopbackRedirect(redirectUri)
+        ? redirect(res, withParams(redirectUri, { error, error_description: description, state }))
+        : html(res, 400, messagePage("Request refused", `The app asked in a way this hub doesn't accept: ${description} (${error}).`));
     if (p.get("response_type") !== "code") return fail("unsupported_response_type", "response_type must be code");
     const challenge = p.get("code_challenge") ?? "";
     if (p.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) {
