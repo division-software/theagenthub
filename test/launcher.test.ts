@@ -2749,6 +2749,25 @@ describe("review workers", { timeout: 30_000 }, () => {
     expect(existsSync(t.worktree)).toBe(false);
   });
 
+  it("run no git hook in the change's tree, neither the change's nor the person's", async () => {
+    const ran = join(mkdtempSync(join(tmpdir(), "review-hook-")), "ran");
+    const hook = `#!/bin/sh\ntouch '${ran}'\n`;
+    const t = setup((dir) => {
+      mkdirSync(join(dir, ".husky"));
+      writeFileSync(join(dir, ".husky", "post-checkout"), hook, { mode: 0o755 });
+    });
+    // As Husky 5 to 8 set it up: a relative folder, which git looks for in the new worktree.
+    execFileSync("git", ["-C", t.root, "config", "core.hooksPath", ".husky"]);
+    expect(await t.review()).toMatchObject({ state: "stopped" });
+    expect(existsSync(ran)).toBe(false);
+
+    // The person's own hook could run what the tree brings, an install script say.
+    const own = setup((dir) => writeFileSync(join(dir, "cart.ts"), "x\n"));
+    writeFileSync(join(own.root, ".git", "hooks", "post-checkout"), hook, { mode: 0o755 });
+    expect(await own.review()).toMatchObject({ state: "stopped" });
+    expect(existsSync(ran)).toBe(false);
+  });
+
   it("tell the harness not to trust the change's folder, and only for a review", async () => {
     const asked: Array<Record<string, unknown>> = [];
     const t = setup((dir) => writeFileSync(join(dir, "cart.ts"), "x\n"), {});

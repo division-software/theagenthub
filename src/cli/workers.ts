@@ -840,7 +840,8 @@ export class Workers {
           // The change itself: a pull request's head (from its pull ref, which also holds forks' commits), and the base.
           git(root, ["fetch", "-q", "--no-tags", "origin", review.pr ? `pull/${review.pr}/head` : review.head, review.base], 120_000);
         }
-        git(root, ["worktree", "add", "-q", "-b", branch, dir, startPoint]);
+        // In someone else's change no git hook runs, not even the person's own: it could run what the tree brings.
+        git(root, [...(review ? ["-c", "core.hooksPath=/dev/null"] : []), "worktree", "add", "-q", "-b", branch, dir, startPoint]);
       } catch (err) {
         return fail(`couldn't ${review ? "fetch the change or create" : "create"} its worktree: ${(err as Error).message.split("\n")[0]}`);
       }
