@@ -398,6 +398,32 @@ function contract(name: string, make: () => Promise<Both>, old: (projectKey: str
       expect(await s.getAgent(u.id, "github:101", "main")).toBeUndefined();
     });
 
+    it("updates only the fields it's given on a live agent, never moves a cursor back, and never re-creates one", async () => {
+      const u = await s.createUser("uma", t0);
+      const later = new Date(t0.getTime() + 60e3);
+      await s.putAgent({ userId: u.id, projectKey: "github:101", name: "main", agentId: "uma/shop/main", handle: "ah_uma", leaseExpiresAt: t0, card: { task: "a", branch: "b" }, lastSeen: t0, messageCursor: 5 });
+      expect(await s.updateAgent("ah_uma", { card: { task: "c" }, eventCursor: 7 })).toMatchObject({ card: { task: "c", branch: "b" }, messageCursor: 5, eventCursor: 7, lastSeen: t0 });
+      expect(await s.updateAgent("ah_uma", { lastSeen: later, leaseExpiresAt: later, idle: true, messageCursor: 4, eventCursor: 9 })).toMatchObject({ card: { task: "c", branch: "b" }, messageCursor: 5, eventCursor: 9, lastSeen: later, leaseExpiresAt: later, idle: true });
+      expect(await s.updateAgent("ah_uma", {})).toMatchObject({ messageCursor: 5 });
+      await Promise.all(["x", "y", "z"].map((k) => s.updateAgent("ah_uma", { card: { [k]: k } })));
+      expect((await s.getAgentByHandle("ah_uma"))?.card).toEqual({ task: "c", branch: "b", x: "x", y: "y", z: "z" });
+      await s.deleteAgent("ah_uma");
+      expect(await s.updateAgent("ah_uma", { lastSeen: later })).toBeUndefined();
+      expect(await s.getAgent(u.id, "github:101", "main")).toBeUndefined();
+    });
+
+    it("marks agents gone quiet once, and not one heard from since", async () => {
+      const u = await s.createUser("quin", t0);
+      const old = new Date(t0.getTime() - 3600e3);
+      const base = { userId: u.id, projectKey: "github:101", leaseExpiresAt: t0, card: {} };
+      await s.putAgent({ ...base, name: "quiet", agentId: "quin/shop/quiet", handle: "ah_quiet", lastSeen: old });
+      await s.putAgent({ ...base, name: "back", agentId: "quin/shop/back", handle: "ah_back", lastSeen: old });
+      await s.updateAgent("ah_back", { lastSeen: t0 });
+      expect((await s.markStaleAgents(new Date(t0.getTime() - 60e3))).map((a) => a.agentId)).toEqual(["quin/shop/quiet"]);
+      expect((await s.getAgentByHandle("ah_quiet"))?.offlineNotified).toBe(true);
+      expect(await s.markStaleAgents(new Date(t0.getTime() - 60e3))).toEqual([]);
+    });
+
     it("moves an agent to a name another agent held, keeping its handle", async () => {
       const u = await s.createUser("ivan", t0);
       const base = { userId: u.id, projectKey: "github:101", leaseExpiresAt: t0, card: {}, lastSeen: t0 };
@@ -531,6 +557,31 @@ function contract(name: string, make: () => Promise<Both>, old: (projectKey: str
       expect(await s.deleteNote("note_2")).toBe(true);
       expect(await s.deleteNote("note_2")).toBe(false);
       expect(await s.countNotes("github:910")).toBe(2);
+    });
+
+    it("closes a message with its reply, or not at all, and expires the rest by itself", async () => {
+      const base = { projectKey: "github:101", fromAgentId: "bob/shop/x", fromUserId: "u-b", to: "nia/shop/c", toKind: "agent" as const, toValue: "nia/shop/c", priority: "low" as const, subject: "s", body: "b", refs: {}, status: "pending" as const, declinedBy: [], createdAt: t0, expiresAt: t0 };
+      const ask = await s.insertMessage({ ...base, id: "msg_c1", type: "question", threadId: "c1" });
+      await s.insertMessage({ ...base, id: "msg_c2", type: "fyi", threadId: "c2" });
+      const reply = { ...base, id: "msg_c3", type: "reply" as const, threadId: "c1", inReplyTo: "msg_c1" };
+      const later = new Date(t0.getTime() + 1000);
+      expect((await s.listExpiredRequests(later, 10)).map((m) => m.id)).toContain("msg_c1");
+      expect((await s.listExpiredRequests(later, 10)).map((m) => m.id)).not.toContain("msg_c2");
+      expect(await s.expireMessages(later)).toBeGreaterThan(0);
+      expect((await s.getMessage("msg_c2"))?.status).toBe("expired");
+      expect((await s.getMessage("msg_c1"))?.status).toBe("pending");
+
+      const patch = { status: "expired" as const, closedAt: later };
+      expect(await s.closeMessage("msg_c1", { statuses: ["claimed"] }, patch, reply)).toBeUndefined();
+      expect(await s.closeMessage("msg_c1", { statuses: ["pending"], declines: 1 }, patch, reply)).toBeUndefined();
+      expect(await s.getMessage("msg_c3")).toBeUndefined();
+      // The reply can't be stored (its ID is taken): the message stays open.
+      await expect(s.closeMessage("msg_c1", { statuses: ["pending"] }, patch, { ...reply, id: "msg_c2" })).rejects.toThrow();
+      expect(await s.getMessage("msg_c1")).toMatchObject({ status: "pending" });
+      expect((await s.getMessage("msg_c1"))?.closedAt).toBeUndefined();
+      const closed = (await s.closeMessage("msg_c1", { statuses: ["pending"], declines: 0 }, patch, reply))!;
+      expect([closed.message.status, closed.reply.id]).toEqual(["expired", "msg_c3"]);
+      expect(closed.reply.seq).toBeGreaterThan(ask.seq);
     });
 
     it("hands a departed agent's open messages to its person, and puts its claims back in the pool", async () => {
@@ -726,7 +777,7 @@ if (url) {
   contract("postgres", async () => {
     pool = new pg.Pool({ connectionString: url });
     await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-    expect(await migrate(pool)).toEqual(["001_init.sql", "002_messaging.sql", "003_access_checks.sql", "004_bots.sql", "005_change_notify.sql", "006_last_active.sql", "007_machines.sql", "008_workers.sql", "009_directives.sql", "010_approvals.sql", "011_feedback.sql", "012_auto_start.sql", "013_worker_activity.sql", "014_admin_remove.sql", "015_project_notes.sql", "016_triggers.sql", "017_worker_trigger.sql", "018_feedback_dashboard.sql", "019_folder_sessions.sql", "020_launcher_exchange_blocks.sql", "021_worker_events.sql", "022_worker_events_notify.sql", "023_session_epoch.sql", "024_approval_withdrawn.sql", "030_exact_invites.sql"]);
+    expect(await migrate(pool)).toEqual(["001_init.sql", "002_messaging.sql", "003_access_checks.sql", "004_bots.sql", "005_change_notify.sql", "006_last_active.sql", "007_machines.sql", "008_workers.sql", "009_directives.sql", "010_approvals.sql", "011_feedback.sql", "012_auto_start.sql", "013_worker_activity.sql", "014_admin_remove.sql", "015_project_notes.sql", "016_triggers.sql", "017_worker_trigger.sql", "018_feedback_dashboard.sql", "019_folder_sessions.sql", "020_launcher_exchange_blocks.sql", "021_worker_events.sql", "022_worker_events_notify.sql", "023_session_epoch.sql", "024_approval_withdrawn.sql", "025_exact_invites.sql", "026_reoffer_notify.sql"]);
     expect(await migrate(pool)).toEqual([]); // idempotent
     return new PgStore(pool, new Sealer(KEY));
   }, (projectKey, login) => pool!.query("INSERT INTO invites (project_key, login, exact) VALUES ($1, $2, false)", [projectKey, login]));

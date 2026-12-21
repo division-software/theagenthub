@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { HandleError, leaveProject, removedError, resolveHandle, revokedError } from "../projects/handles.js";
+import { goneError, HandleError, leaveProject, removedError, requireMember, resolveHandle, revokedError } from "../projects/handles.js";
 import { HANDLE_LEASE_MS } from "../projects/join.js";
-import type { Agent, Project, Store, User } from "../projects/store.js";
+import type { Agent, AgentPatch, Project, Store, User } from "../projects/store.js";
 import { addressMatches } from "../projects/store.js";
 import type { ProviderRegistry } from "../providers/registry.js";
-import { capsOf, cardNudge, describeAgent, lastActiveOf, nudgedCardFields, OFFLINE_MS, ownerOf, presenceOf, type Card, type Presence } from "./card.js";
+import { capsOf, cardNudge, describeAgent, describeChange, lastActiveOf, nudgedCardFields, OFFLINE_MS, ownerOf, presenceOf, type Card, type Presence } from "./card.js";
 import { RateLimiter } from "./rate-limit.js";
 import {
   CLAIMABLE,
+  OPEN_STATUSES,
   type AddressKind,
   type HubEvent,
   type Message,
@@ -185,15 +186,7 @@ export class MessagingService {
   async sessionAlive(user: User, q: AgentLookup): Promise<{ agent: Agent; presence: Presence }> {
     const agent = ownAgentOnly(user, await this.findForHook(user, q));
     const now = this.now();
-    const renewed: Agent = {
-      ...agent,
-      lastSeen: now,
-      lastActive: lastActiveOf(agent),
-      leaseExpiresAt: new Date(now.getTime() + HANDLE_LEASE_MS),
-      offlineNotified: false,
-    };
-    if (agent.offlineNotified) await this.event(renewed, "agent_joined", describeAgent(renewed, "is back"));
-    await this.store.putAgent(renewed);
+    const renewed = await this.renew(agent, now, { ...keepActive(agent), offlineNotified: false });
     return { agent: renewed, presence: presenceOf(renewed, now) };
   }
 
@@ -232,7 +225,7 @@ export class MessagingService {
       }
       throw new MessagingError("PROJECT_NOT_JOINED", "no agent of yours has joined this project; call join_project first", m && m.source !== "bot" ? { membership: m.status } : {});
     }
-    return agent;
+    return requireMember(this.store, agent);
   }
 
   private async projectKeyFor(remotes: Array<string | undefined>): Promise<string | undefined> {
@@ -250,36 +243,33 @@ export class MessagingService {
     return undefined;
   }
 
-  private async touch(agent: Agent, now: Date): Promise<Agent> {
-    const renewed: Agent = {
-      ...agent,
-      lastSeen: now,
-      lastActive: now,
-      leaseExpiresAt: new Date(now.getTime() + HANDLE_LEASE_MS),
-      idle: false,
-      offlineNotified: false,
-    };
+  private touch(agent: Agent, now: Date): Promise<Agent> {
+    return this.renew(agent, now, { lastActive: now, idle: false, offlineNotified: false });
+  }
+
+  /** Renews a live agent's lease. One that left, was replaced or lost access since it was read stays gone. */
+  private async renew(agent: Agent, now: Date, patch: AgentPatch): Promise<Agent> {
+    const renewed = await this.store.updateAgent(agent.handle, { ...patch, lastSeen: now, leaseExpiresAt: new Date(now.getTime() + HANDLE_LEASE_MS) });
+    if (!renewed) throw await goneError(this.store, agent.handle);
     if (agent.offlineNotified) await this.event(renewed, "agent_joined", describeAgent(renewed, "is back"));
-    await this.store.putAgent(renewed);
     return renewed;
   }
 
   /** Publishes `agent_joined` after join_project and starts the agent's event cursor there. */
   /** `rejoined`: the same agent joined again with its own handle, so there's no join to announce. */
   async onJoined(handle: string, replacedPrevious: boolean, rejoined = false): Promise<{ waiting: number }> {
-    let agent = await this.store.getAgentByHandle(handle);
+    const agent = await this.store.getAgentByHandle(handle);
     if (!agent) return { waiting: 0 };
     if (!replacedPrevious && !rejoined) {
       const ev = await this.event(agent, "agent_joined", describeAgent(agent, "joined"));
-      if (agent.eventCursor === undefined) agent = { ...agent, eventCursor: ev.seq };
+      if (agent.eventCursor === undefined) await this.store.updateAgent(handle, { eventCursor: ev.seq });
     }
-    await this.store.putAgent(agent);
     return { waiting: (await this.openFor(agent)).length };
   }
 
   async setPresence(agent: Agent, status: Presence): Promise<void> {
     if (status === "offline") return this.leave(agent);
-    if (status === "idle") await this.store.putAgent({ ...agent, idle: true });
+    if (status === "idle") await this.store.updateAgent(agent.handle, { idle: true });
   }
 
   /**
@@ -290,7 +280,7 @@ export class MessagingService {
     const agent = await this.store.getAgentByHandle(handle);
     if (!agent) return;
     const now = this.now();
-    await this.store.putAgent({ ...agent, lastSeen: now, lastActive: lastActiveOf(agent), leaseExpiresAt: new Date(now.getTime() + HANDLE_LEASE_MS), idle: true });
+    await this.store.updateAgent(handle, { ...keepActive(agent), lastSeen: now, leaseExpiresAt: new Date(now.getTime() + HANDLE_LEASE_MS), idle: true });
   }
 
   /**
@@ -302,17 +292,18 @@ export class MessagingService {
   }
 
   async leave(agent: Agent): Promise<void> {
-    await this.event(agent, "agent_left", `${agent.agentId} left`);
     await leaveProject(this.store, { id: agent.userId, login: ownerOf(agent) }, agent.handle, this.now());
     // What was waiting for it goes to its person's other agents, so a reply to a session that ended isn't lost.
     await this.store.handOverMessages(agent.projectKey, agent.agentId, ownerOf(agent));
+    // Announced last: the event wakes the agent's own streams, which end once they find it gone.
+    await this.event(agent, "agent_left", `${agent.agentId} left`);
   }
 
   async updateCard(agent: Agent, fields: Card): Promise<Agent> {
-    const next = { ...agent, card: { ...agent.card, ...fields } };
-    await this.store.putAgent(next);
+    const next = await this.store.updateAgent(agent.handle, { card: fields });
+    if (!next) throw await goneError(this.store, agent.handle);
     const changed = Object.keys(fields).filter((k) => k !== "mute");
-    if (changed.length) await this.event(next, "card_changed", describeAgent(next, `updated ${changed.join(", ")}`));
+    if (changed.length) await this.event(next, "card_changed", describeAgent(next, describeChange(changed)));
     return next;
   }
 
@@ -572,7 +563,12 @@ export class MessagingService {
     const now = this.now();
     const warnings: string[] = [];
     checkSizes(input.subject, input.body ?? "", input.refs);
-    if (!this.limiter.allow(`agent:${agent.userId}|${agent.projectKey}|${agent.name}`, 30, now) || !this.limiter.allow(`project:${agent.projectKey}`, 300, now)) {
+    // Per person too: one person can run any number of agents, and the project's limit is everyone's.
+    if (
+      !this.limiter.allow(`agent:${agent.userId}|${agent.projectKey}|${agent.name}`, 30, now) ||
+      !this.limiter.allow(`agents:${agent.userId}|${agent.projectKey}`, 120, now) ||
+      !this.limiter.allow(`project:${agent.projectKey}`, 300, now)
+    ) {
       throw new MessagingError("RATE_LIMITED", "too many messages; wait a minute and try again");
     }
 
@@ -740,15 +736,15 @@ export class MessagingService {
     };
   }
 
-  /** A hub-generated reply in the sender's thread: results, declines and expiries. */
-  private async replyTo(original: Message, from: { agentId: string; userId: string; projectKey: string }, subject: string, body: string, refs: Record<string, unknown> = {}) {
+  /** A hub-generated reply in the sender's thread: results, declines and expiries. Stored with `closeMessage`. */
+  private async replyTo(original: Message, from: { agentId: string; userId: string }, subject: string, body: string, refs: Record<string, unknown> = {}): Promise<NewMessage> {
     const now = this.now();
     // To the agent that asked, or, when it has left since, to its person: any of their agents on the project.
     // A person's own message (`@login`, from their dashboard) has no agent to answer: the reply goes to `@login`.
     const owner = original.fromAgentId.startsWith("@") ? original.fromAgentId.slice(1) : ownerOf({ agentId: original.fromAgentId });
     const asker = await this.store.getAgent(original.fromUserId, original.projectKey, original.fromAgentId.split("/").pop()!);
     const to = asker || original.fromAgentId === "hub" ? { to: original.fromAgentId, toKind: "agent" as const, toValue: original.fromAgentId } : { to: `@${owner}`, toKind: "user" as const, toValue: owner };
-    return this.store.insertMessage({
+    return {
       id: `msg_${randomBytes(16).toString("base64url")}`,
       projectKey: original.projectKey,
       fromAgentId: from.agentId,
@@ -765,7 +761,7 @@ export class MessagingService {
       inReplyTo: original.id,
       createdAt: now,
       expiresAt: new Date(now.getTime() + DEFAULT_TTL_H.reply * 3600e3),
-    });
+    };
   }
 
   // ------------------------------------------------------------ visibility
@@ -839,8 +835,23 @@ export class MessagingService {
     return { messages: this.filterOpen(raw, { ...a, messageCursor: 0 }), scannedTo: raw.reduce((hi, m) => Math.max(hi, m.seq), afterSeq), full: raw.length >= limit };
   }
 
+  /**
+   * The oldest page of the agent's open messages, and, when that page is full, the next ones it hasn't seen: however
+   * many old messages stay open, a new one always shows.
+   */
   private async openFor(a: Agent): Promise<Message[]> {
-    return this.filterOpen(await this.store.listInbox(a.projectKey, { agentId: a.agentId, owner: ownerOf(a), caps: capsOf(a) }), a);
+    const cursor = a.messageCursor ?? 0;
+    const muted = ((a.card as Card).mute ?? []).includes("fyi");
+    const query = { agentId: a.agentId, owner: ownerOf(a), caps: capsOf(a), broadcastsAfterSeq: muted ? Number.MAX_SAFE_INTEGER : cursor, limit: INBOX_PAGE };
+    let page = await this.store.listInbox(a.projectKey, query);
+    const open = this.filterOpen(page, a);
+    while (page.length >= INBOX_PAGE) {
+      page = await this.store.listInbox(a.projectKey, { ...query, afterSeq: Math.max(page.at(-1)!.seq, cursor) });
+      const fresh = this.filterOpen(page, a);
+      open.push(...fresh);
+      if (fresh.length) break;
+    }
+    return open;
   }
 
   private filterOpen(messages: Message[], a: Agent): Message[] {
@@ -884,8 +895,10 @@ export class MessagingService {
    * Lists open messages and new events, and moves the agent's cursors past them. With `directives` (and `advance`,
    * the default), it also delivers the agent's queued directives. That's opt-in: only a reader that shows them to
    * the session as its user's instruction asks for them, so an older CLI, `check_inbox` or a terminal never takes one.
+   * `stillWanted` says whether the reader is still there: once it isn't, cursors stay and directives go back in the queue.
    */
-  async inbox(agent: Agent, opts: { advance?: boolean; includeSent?: boolean; includeOtherProjects?: boolean; directives?: boolean } = {}): Promise<Inbox> {
+  async inbox(agent: Agent, opts: { advance?: boolean; includeSent?: boolean; includeOtherProjects?: boolean; directives?: boolean; stillWanted?: () => boolean } = {}): Promise<Inbox> {
+    const wanted = opts.stillWanted ?? (() => true);
     const now = this.now();
     const open = await this.openFor(agent);
     const muted = new Set<string>((agent.card as Card).mute ?? []);
@@ -919,17 +932,21 @@ export class MessagingService {
     }
     const digest = opts.includeOtherProjects === false ? undefined : await this.otherProjects(agent);
     if (digest) inbox.other_projects = digest;
-    if (opts.advance !== false && opts.directives === true) {
+    if (opts.advance !== false && opts.directives === true && wanted()) {
       const directives = await this.takeDirectives(agent, now);
       if (directives.length) inbox.directives = directives;
     }
 
-    if (opts.advance !== false) {
+    if (opts.advance !== false && wanted()) {
       const messageCursor = Math.max(agent.messageCursor ?? 0, ...open.map((m) => m.seq));
       const eventCursor = Math.max(agent.eventCursor ?? 0, ...rawEvents.map((e) => e.seq));
       if (messageCursor !== agent.messageCursor || eventCursor !== agent.eventCursor) {
-        await this.store.putAgent({ ...agent, messageCursor, eventCursor });
+        await this.store.updateAgent(agent.handle, { messageCursor, eventCursor });
       }
+    }
+    if (inbox.directives && !wanted()) {
+      for (const d of inbox.directives) await this.store.updateDirective(d.id, ["delivered"], { state: "queued" }, now);
+      delete inbox.directives;
     }
     return inbox;
   }
@@ -962,7 +979,10 @@ export class MessagingService {
     return `${total} pending in other projects (${[...names.keys()].join(", ")})`;
   }
 
-  /** The one-line inbox footer on every tool response. Doesn't move cursors. */
+  /**
+   * The one-line inbox footer on every tool response. Doesn't move cursors. It names agents and kinds only: it's the
+   * hub's own voice, so nothing a teammate wrote (a subject, a card's task) goes in it.
+   */
   async footer(agent: Agent): Promise<Footer | undefined> {
     const fresh = (await this.openFor(agent)).filter((m) => m.seq > (agent.messageCursor ?? 0));
     const muted = new Set<string>((agent.card as Card).mute ?? []);
@@ -978,7 +998,7 @@ export class MessagingService {
       const more = fresh.length - shown.length;
       parts.push(`${fresh.length} new: ${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`);
     }
-    if (events.length) parts.push(events.length === 1 ? events[0]!.summary : `${events.length} presence updates`);
+    if (events.length) parts.push(events.length === 1 ? `${events[0]!.agentId} ${EVENT_VERB[events[0]!.kind]}` : `${events.length} presence updates`);
     const text = parts.length ? [`[agenthub] ${parts.join(". ")}. Call check_inbox.`] : [];
     if (missing.length) text.push(`${text.length ? "" : "[agenthub] "}${cardNudge(missing)}`);
     return { new_messages: fresh.length, new_events: events.length, ...(missing.length ? { card_missing: missing } : {}), text: text.join(" ") };
@@ -1042,24 +1062,34 @@ export class MessagingService {
     const m = await this.load(agent, id);
     if (!CLAIMABLE.has(m.type) || m.toKind === "all") throw new MessagingError("NOT_CLAIMABLE", `${m.type} messages can't be completed`);
     const patch = { status: "done" as const, result, closedAt: now, claimExpiresAt: null };
-    let done = await this.store.updateMessage(id, { statuses: ["claimed"], claimedBy: agent.agentId }, patch);
+    const reply = await this.replyTo(m, agent, `Re: ${m.subject}`, result, refs);
+    let done = await this.store.closeMessage(id, { statuses: ["claimed"], claimedBy: agent.agentId }, patch, reply);
     // Completing an unclaimed request addressed to you claims and finishes it in one step.
     if (!done && m.status === "pending" && this.eligible(m, agent)) {
-      done = await this.store.updateMessage(id, { statuses: ["pending"] }, { ...patch, claimedBy: agent.agentId, claimedByUserId: agent.userId });
+      done = await this.store.closeMessage(id, { statuses: ["pending"] }, { ...patch, claimedBy: agent.agentId, claimedByUserId: agent.userId }, reply);
     }
     if (!done) {
       const cur = (await this.store.getMessage(id)) ?? m;
       throw cur.status === "pending" || cur.status === "claimed" ? notClaimed() : this.closed(cur);
     }
-    const reply = await this.replyTo(done, agent, `Re: ${done.subject}`, result, refs);
-    await this.auditMsg(agent, "complete", done);
-    return { message: done, reply };
+    await this.auditMsg(agent, "complete", done.message);
+    return done;
   }
 
   async decline(agent: Agent, id: string, reason: string): Promise<{ status: Message["status"] }> {
     checkSizes(reason.slice(0, MAX_SUBJECT), "", undefined);
-    const now = this.now();
-    const m = await this.load(agent, id);
+    // Another agent may decline it at the same moment: then look again, so both count.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const next = await this.declineOnce(agent, await this.load(agent, id), reason);
+      if (!next) continue;
+      await this.auditMsg(agent, "decline", next);
+      return { status: next.status };
+    }
+    throw new MessagingError("ALREADY_CLAIMED", "the message changed while declining; check it again");
+  }
+
+  /** Undefined when the message changed since `m` was read. */
+  private async declineOnce(agent: Agent, m: Message, reason: string): Promise<Message | undefined> {
     if (!CLAIMABLE.has(m.type) || m.toKind === "all") throw new MessagingError("NOT_CLAIMABLE", `${m.type} messages can't be declined`);
     const mine = m.status === "claimed" && m.claimedBy === agent.agentId;
     if (!mine && !(m.status === "pending" && this.eligible(m, agent))) {
@@ -1068,18 +1098,12 @@ export class MessagingService {
     const declinedBy = [...m.declinedBy, agent.agentId];
     // A direct request goes back to its sender; others go back to the pool, until too many agents said no.
     const final = m.toKind === "agent" || declinedBy.length >= MAX_DECLINES;
-    const cond = mine ? { statuses: ["claimed" as const], claimedBy: agent.agentId } : { statuses: ["pending" as const] };
-    const next = await this.store.updateMessage(
-      id,
-      cond,
-      final
-        ? { status: "declined", declinedBy, closedAt: now, claimExpiresAt: null }
-        : { status: "pending", declinedBy, claimedBy: null, claimedByUserId: null, claimExpiresAt: null },
-    );
-    if (!next) throw new MessagingError("ALREADY_CLAIMED", "the message changed while declining; check it again");
-    if (final) await this.replyTo(next, agent, `Declined: ${m.subject}`, `${agent.agentId} declined: ${reason}`);
-    await this.auditMsg(agent, "decline", next);
-    return { status: next.status };
+    const cond = { declines: m.declinedBy.length, ...(mine ? { statuses: ["claimed" as const], claimedBy: agent.agentId } : { statuses: ["pending" as const] }) };
+    if (final) {
+      const reply = await this.replyTo(m, agent, `Declined: ${m.subject}`, `${agent.agentId} declined: ${reason}`);
+      return (await this.store.closeMessage(m.id, cond, { status: "declined", declinedBy, closedAt: this.now(), claimExpiresAt: null }, reply))?.message;
+    }
+    return this.store.updateMessage(m.id, cond, { status: "pending", declinedBy, claimedBy: null, claimedByUserId: null, claimExpiresAt: null, ...(mine ? { reoffer: true } : {}) });
   }
 
   async cancel(agent: Agent, id: string): Promise<void> {
@@ -1130,18 +1154,24 @@ export class MessagingService {
   /** Expires messages (telling senders) and publishes `agent_left` for agents gone quiet. */
   async sweep(): Promise<{ expired: number; offline: number }> {
     const now = this.now();
-    const expired = await this.store.expireMessages(now);
-    for (const m of expired) {
-      if (CLAIMABLE.has(m.type) && m.toKind !== "all") {
-        await this.replyTo(m, { agentId: "hub", userId: "hub", projectKey: m.projectKey }, `Expired: ${m.subject}`, "Nobody completed this before it expired.");
+    const expired = (await this.store.expireMessages(now)) + (await this.expireRequests(now));
+    const stale = await this.store.markStaleAgents(new Date(now.getTime() - OFFLINE_MS));
+    for (const a of stale) await this.event(a, "agent_left", `${a.agentId} went offline`);
+    return { expired, offline: stale.length };
+  }
+
+  /** Each request closes together with the notice to its sender. One that fails waits for the next sweep. */
+  private async expireRequests(now: Date): Promise<number> {
+    let expired = 0;
+    for (const m of await this.store.listExpiredRequests(now, EXPIRE_BATCH)) {
+      try {
+        const notice = await this.replyTo(m, { agentId: "hub", userId: "hub" }, `Expired: ${m.subject}`, "Nobody completed this before it expired.");
+        if (await this.store.closeMessage(m.id, { statuses: OPEN_STATUSES }, { status: "expired", closedAt: now, claimExpiresAt: null }, notice)) expired++;
+      } catch (err) {
+        console.error(`message ${m.id} couldn't be expired`, err);
       }
     }
-    const stale = await this.store.listStaleAgents(new Date(now.getTime() - OFFLINE_MS));
-    for (const a of stale) {
-      await this.store.putAgent({ ...a, offlineNotified: true });
-      await this.event(a, "agent_left", `${a.agentId} went offline`);
-    }
-    return { expired: expired.length, offline: stale.length };
+    return expired;
   }
 
   async purge(): Promise<void> {
@@ -1170,6 +1200,16 @@ export interface QueueEntry {
   isNew: boolean;
   createdAt: Date;
   expiresAt: Date;
+}
+
+/** Requests one sweep expires; the next, a minute later, takes the rest. */
+const EXPIRE_BATCH = 1000;
+
+const EVENT_VERB: Record<HubEvent["kind"], string> = { agent_joined: "joined", agent_left: "left", card_changed: "updated its card" };
+
+/** Rows from before session keepalives have no last activity; the last sign of life stands in for it, before that moves on. */
+function keepActive(agent: Agent): Pick<AgentPatch, "lastActive"> {
+  return agent.lastActive ? {} : { lastActive: agent.lastSeen };
 }
 
 /** A worker's own token acts only as the worker's agent: not as any other of its person's agents. */

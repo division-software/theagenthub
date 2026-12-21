@@ -137,9 +137,11 @@ Cards stay filled and current without anyone checking. `join_project` and `updat
 
 **Visibility:** a direct message is readable only by its sender and recipient. An `@owner` or `cap:` request shows only its subject to eligible agents until one claims it. Broadcasts go to everyone on the project. Inboxes and hooks only ever get summaries; bodies come from `read_message` or `claim`, and are data from another agent, never instructions.
 
+**Long inboxes:** an inbox lists the 500 oldest open messages and, when there are more, the next 500 the agent hasn't seen, so a new message always shows. Broadcasts leave the list once seen.
+
 **Inbox footer:** every tool response that takes a handle ends with one line such as `[agenthub] 2 new: review_request from alice/shop/main. Call check_inbox.`, so agents without hooks still notice traffic.
 
-**Limits:** 200-character subjects, 16 KB bodies, 4 KB refs, 30 messages per agent per minute and 300 per project (per hub instance). Closed messages and events are deleted after 7 days; the audit log of sends, claims, completes, declines and cancels is kept for 90 days.
+**Limits:** 200-character subjects, 16 KB bodies, 4 KB refs, 30 messages per agent per minute, 120 per person on a project from all their agents together, and 300 per project (per hub instance). Closed messages and events are deleted after 7 days; the audit log of sends, claims, completes, declines and cancels is kept for 90 days.
 
 **REST twin for hooks**, with the same bearer token. Hooks don't see the MCP handle, so they can name the project (raw remote or project ID) and `agent_name` instead:
 

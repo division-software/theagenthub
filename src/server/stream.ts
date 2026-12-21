@@ -57,6 +57,8 @@ export class StreamHub {
     agent: Agent,
     opts: { idle?: boolean; directives?: boolean; /** Whether the agent's harness holds an MCP events stream open; the CLI stands down then. */ eventsSubscriber?: (agentId: string) => boolean } = {},
   ): void {
+    // The client hung up while its request was being checked: "close" has fired already, so nothing would end the stream.
+    if (res.destroyed || req.socket.destroyed) return;
     if ([...this.open].filter((s) => s.userId === user.id).length >= MAX_STREAMS_PER_USER) {
       res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "30" });
       res.end(JSON.stringify({ error: "TOO_MANY_STREAMS", message: `at most ${MAX_STREAMS_PER_USER} open streams per user` }));
@@ -107,7 +109,8 @@ export class StreamHub {
           }
           // With an events stream open the harness gets directives from it, so this read leaves them queued.
           const subscriber = opts.eventsSubscriber?.(current.agentId) ?? false;
-          const inbox = await messages.inbox(current, { includeSent: false, includeOtherProjects: false, directives: opts.directives === true && !subscriber, advance: !subscriber });
+          const inbox = await messages.inbox(current, { includeSent: false, includeOtherProjects: false, directives: opts.directives === true && !subscriber, advance: !subscriber, stillWanted: () => !ended });
+          if (ended) return;
           let fresh = inbox.messages.filter((m) => m.new);
           if (subscriber) {
             fresh = fresh.filter((m) => !announced.has(`m:${m.id}`));

@@ -31,6 +31,12 @@ export type Card = z.infer<typeof CardSchema>;
 
 export const MAX_CARD_BYTES = 4096;
 
+/** "updated task, branch". A field the hub doesn't know has a name its agent made up, so it isn't repeated. */
+export function describeChange(fields: string[]): string {
+  const known = fields.filter((k) => k in CardSchema.shape);
+  return `updated ${known.length ? known.join(", ") : "its card"}`;
+}
+
 export class CardError extends Error {
   readonly code = "INVALID_CARD";
 }
@@ -101,12 +107,21 @@ export function capsOf(a: Agent): string[] {
   return Array.isArray(caps) ? caps : [];
 }
 
-/** "bob/shop/reviewer joined (code-review, backend), working on feat/cart" */
+/** A teammate's text on one line: no line breaks, control characters or invisible formatting. */
+function oneLine(s: string): string {
+  return s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
+}
+
+/**
+ * `bob/shop/reviewer joined (code-review, backend), working on "feat/cart"`. Agents read this in their notices, so the
+ * card's own text is quoted.
+ */
 export function describeAgent(a: Agent, verb: string): string {
   const card = a.card as Card;
   let s = `${a.agentId} ${verb}`;
   const caps = capsOf(a);
   if (caps.length) s += ` (${caps.join(", ")})`;
-  if (card.branch || card.task) s += `, working on ${card.branch ?? card.task}`;
+  const work = oneLine(card.branch || card.task || "");
+  if (work) s += `, working on ${JSON.stringify(work)}`;
   return s;
 }

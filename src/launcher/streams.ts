@@ -41,6 +41,9 @@ export class LauncherStreams {
   }
 
   serve(req: IncomingMessage, res: ServerResponse, user: User, machine: Machine): void {
+    // The launcher hung up while its request was being checked: "close" has fired already, so nothing would end this
+    // stream, and it would take the place of the one the launcher opened since.
+    if (res.destroyed || req.socket.destroyed) return;
     this.open.get(machine.id)?.end("replaced");
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",

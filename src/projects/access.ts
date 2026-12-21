@@ -125,13 +125,14 @@ export class AccessChecker {
   private async revoke(m: Membership, project: Project, why: string): Promise<CheckOutcome> {
     const { store } = this.deps;
     const now = this.now();
+    // The membership first: a join still running then places an agent that no call can use.
+    await store.deleteMembership(m.userId, m.projectKey);
     const agents = (await store.listAgentsByUser(m.userId)).filter((a) => a.projectKey === m.projectKey);
     for (const a of agents) {
       await store.retireHandle(a.handle, "revoked");
       await store.deleteAgent(a.handle);
       await store.addEvent({ projectKey: m.projectKey, kind: "agent_left", agentId: a.agentId, summary: `${a.agentId} left (no repo access)`, createdAt: now });
     }
-    await store.deleteMembership(m.userId, m.projectKey);
     await store.audit({ actorUserId: "hub", action: "revoke_membership", target: m.userId, projectKey: project.key, at: now });
     console.log(`removed ${m.userId} from ${project.projectId}: ${why}`);
     return "revoked";
