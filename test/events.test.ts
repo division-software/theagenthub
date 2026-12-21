@@ -177,6 +177,18 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
       }
     });
 
+    it("asks agents whose client has events to subscribe, and tells no one else to", async () => {
+      const modern = (await rpc("/mcp", "dev-alice", "server/discover")).result?.instructions as string;
+      expect(modern).toContain("subscribe to `message_received` and `directive`");
+      // Being woken by an event allows no more than being woken by the hooks does.
+      expect(modern).toContain("leave handoffs and anything that changes files, runs commands, pushes or merges for your user");
+      const old = await connect("dev-alice");
+      expect(old.getInstructions()).toContain("join_project");
+      expect(old.getInstructions()).not.toContain("subscribe");
+      await old.close();
+      expect((await rpc("/mcp/orchestrator", "dev-alice-orch", "server/discover")).result?.instructions).toBeUndefined();
+    });
+
     it("serves the agenthub skill to agents over MCP (skills extension), not on the orchestrator", async () => {
       const file = readFileSync(SKILL_FILE, "utf8");
       const uri = "skill://agenthub/SKILL.md";

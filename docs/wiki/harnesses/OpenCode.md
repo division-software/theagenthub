@@ -42,6 +42,10 @@ When `agenthub wait` exits 2, the plugin sends what it printed into the session,
 
 The next prompt, an interrupted run or a deleted session stops the waiter. `AGENTHUB_WAKE=0` or `agenthub settings wake off` turns waking off. By default a woken agent handles the messages by itself, within the Agent Hub rules; `agenthub settings wake-act ask` has it ask you first. See [What a woken agent does](../Waking-Idle-Agents.md#what-a-woken-agent-does).
 
+## MCP events
+
+OpenCode 2 supports [MCP events](../Events.md), so the hub asks the agent to subscribe to `message_received` and `directive` once it has its handle. While both subscriptions are open the plugin's hooks stand down, and events wake the session instead of `agenthub wait`. To keep the hooks, tell the agent not to subscribe, for example in `AGENTS.md`.
+
 ## Known limits
 
 - OpenCode 2 runs plugins in a background service that keeps the environment of the shell that first started it. `agenthub` must be on that `PATH`, and `AGENTHUB_URL` or `AGENTHUB_AGENT_NAME` set later in another shell don't reach the plugin until the service restarts.
