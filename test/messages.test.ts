@@ -566,6 +566,24 @@ function suite(name: string, makeStore: MakeStore) {
       at(1);
       await msgs.send(await agent(alice, a), { to: "bob/shop/reviewer", type: "fyi", subject: "ok again" });
     });
+
+    it("doesn't let one person's agents use up the project's messages for everyone", async () => {
+      const { alice, bob } = users;
+      const b = await join(bob, "reviewer");
+      let sent = 0;
+      const flood = async () => {
+        for (let n = 0; n < 11; n++) {
+          const x = await agent(alice, await join(alice, `s-${n}`));
+          for (let i = 0; i < 30; i++) {
+            await msgs.send(x, { to: "bob/shop/reviewer", type: "fyi", subject: "flood" });
+            sent++;
+          }
+        }
+      };
+      await expect(flood()).rejects.toMatchObject({ code: "RATE_LIMITED" });
+      expect(sent).toBe(120);
+      await msgs.send(await agent(bob, b), { to: "alice/shop/s-0", type: "fyi", subject: "still works" });
+    });
   });
 }
 

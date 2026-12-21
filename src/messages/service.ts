@@ -563,7 +563,12 @@ export class MessagingService {
     const now = this.now();
     const warnings: string[] = [];
     checkSizes(input.subject, input.body ?? "", input.refs);
-    if (!this.limiter.allow(`agent:${agent.userId}|${agent.projectKey}|${agent.name}`, 30, now) || !this.limiter.allow(`project:${agent.projectKey}`, 300, now)) {
+    // Per person too: one person can run any number of agents, and the project's limit is everyone's.
+    if (
+      !this.limiter.allow(`agent:${agent.userId}|${agent.projectKey}|${agent.name}`, 30, now) ||
+      !this.limiter.allow(`agents:${agent.userId}|${agent.projectKey}`, 120, now) ||
+      !this.limiter.allow(`project:${agent.projectKey}`, 300, now)
+    ) {
       throw new MessagingError("RATE_LIMITED", "too many messages; wait a minute and try again");
     }
 

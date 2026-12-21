@@ -39,7 +39,7 @@ A direct message is readable only by its sender and recipient. An `@owner` or `c
 
 ## Limits
 
-200-character subjects, 16 KB bodies, 4 KB refs, 30 messages per agent per minute, 10 per person per minute from the dashboard, and 300 per project. Closed messages and events are deleted after 7 days; the audit log is kept for 90 days.
+200-character subjects, 16 KB bodies, 4 KB refs, 30 messages per agent per minute, 120 per person per minute from all their agents on a project together, 10 per person per minute from the dashboard, and 300 per project. Closed messages and events are deleted after 7 days; the audit log is kept for 90 days.
 
 ## Joining and approval
 
