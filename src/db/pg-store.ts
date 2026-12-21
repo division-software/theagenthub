@@ -16,7 +16,7 @@ import {
 } from "../auth/store.js";
 import type { AuditEntry, HubEvent, InboxQuery, Message, MessageCondition, MessagePatch, NewMessage } from "../messages/types.js";
 import { mergeActivity } from "../projects/store.js";
-import type { ActivityEntry, Agent, Approval, ApprovalState, AutoStart, Feedback, Directive, DirectiveState, LauncherCommand, LinkedAccount, Machine, Membership, Project, ProjectNote, RemovedProject, RetiredReason, Store, Traffic, Trigger, TriggerEvent, Worker, WorkerLogEvent } from "../projects/store.js";
+import type { ActivityEntry, Agent, AgentPatch, Approval, ApprovalState, AutoStart, Feedback, Directive, DirectiveState, LauncherCommand, LinkedAccount, Machine, Membership, Project, ProjectNote, RemovedProject, RetiredReason, Store, Traffic, Trigger, TriggerEvent, Worker, WorkerLogEvent } from "../projects/store.js";
 import type { Sealer } from "./seal.js";
 
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -266,6 +266,28 @@ export class PgStore implements Store, AuthStore {
     );
   }
 
+  async updateAgent(handle: string, patch: AgentPatch): Promise<Agent | undefined> {
+    const sets: string[] = [];
+    const params: unknown[] = [handle];
+    const set = (col: string, v: unknown, expr = (p: string) => p) => {
+      if (v === undefined) return;
+      params.push(v);
+      sets.push(`${col} = ${expr(`$${params.length}`)}`);
+    };
+    set("lease_expires_at", patch.leaseExpiresAt);
+    set("last_seen", patch.lastSeen);
+    set("last_active", patch.lastActive);
+    set("idle", patch.idle);
+    set("offline_notified", patch.offlineNotified);
+    // GREATEST ignores a null, so the first cursor is set too.
+    set("event_cursor", patch.eventCursor, (p) => `GREATEST(event_cursor, ${p}::bigint)`);
+    set("message_cursor", patch.messageCursor, (p) => `GREATEST(message_cursor, ${p}::bigint)`);
+    set("card", patch.card && JSON.stringify(patch.card), (p) => `card || ${p}::jsonb`);
+    if (!sets.length) return this.getAgentByHandle(handle);
+    const r = await this.one(`UPDATE agents SET ${sets.join(", ")} WHERE handle = $1 RETURNING *`, params);
+    return r && agentFromRow(r);
+  }
+
   async retireHandle(handle: string, reason: RetiredReason): Promise<void> {
     await this.pool.query("INSERT INTO retired_handles (handle, reason) VALUES ($1, $2) ON CONFLICT (handle) DO NOTHING", [handle, reason]);
   }
@@ -319,8 +341,8 @@ export class PgStore implements Store, AuthStore {
     return rows.map(agentFromRow);
   }
 
-  async listStaleAgents(before: Date): Promise<Agent[]> {
-    const { rows } = await this.pool.query("SELECT * FROM agents WHERE last_seen < $1 AND NOT offline_notified", [before]);
+  async markStaleAgents(before: Date): Promise<Agent[]> {
+    const { rows } = await this.pool.query("UPDATE agents SET offline_notified = true WHERE last_seen < $1 AND NOT offline_notified RETURNING *", [before]);
     return rows.map(agentFromRow);
   }
 

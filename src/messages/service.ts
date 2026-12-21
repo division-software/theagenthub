@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { HandleError, leaveProject, removedError, resolveHandle, revokedError } from "../projects/handles.js";
+import { goneError, HandleError, leaveProject, removedError, requireMember, resolveHandle, revokedError } from "../projects/handles.js";
 import { HANDLE_LEASE_MS } from "../projects/join.js";
-import type { Agent, Project, Store, User } from "../projects/store.js";
+import type { Agent, AgentPatch, Project, Store, User } from "../projects/store.js";
 import { addressMatches } from "../projects/store.js";
 import type { ProviderRegistry } from "../providers/registry.js";
 import { capsOf, cardNudge, describeAgent, lastActiveOf, nudgedCardFields, OFFLINE_MS, ownerOf, presenceOf, type Card, type Presence } from "./card.js";
@@ -185,15 +185,7 @@ export class MessagingService {
   async sessionAlive(user: User, q: AgentLookup): Promise<{ agent: Agent; presence: Presence }> {
     const agent = ownAgentOnly(user, await this.findForHook(user, q));
     const now = this.now();
-    const renewed: Agent = {
-      ...agent,
-      lastSeen: now,
-      lastActive: lastActiveOf(agent),
-      leaseExpiresAt: new Date(now.getTime() + HANDLE_LEASE_MS),
-      offlineNotified: false,
-    };
-    if (agent.offlineNotified) await this.event(renewed, "agent_joined", describeAgent(renewed, "is back"));
-    await this.store.putAgent(renewed);
+    const renewed = await this.renew(agent, now, { ...keepActive(agent), offlineNotified: false });
     return { agent: renewed, presence: presenceOf(renewed, now) };
   }
 
@@ -232,7 +224,7 @@ export class MessagingService {
       }
       throw new MessagingError("PROJECT_NOT_JOINED", "no agent of yours has joined this project; call join_project first", m && m.source !== "bot" ? { membership: m.status } : {});
     }
-    return agent;
+    return requireMember(this.store, agent);
   }
 
   private async projectKeyFor(remotes: Array<string | undefined>): Promise<string | undefined> {
@@ -250,36 +242,33 @@ export class MessagingService {
     return undefined;
   }
 
-  private async touch(agent: Agent, now: Date): Promise<Agent> {
-    const renewed: Agent = {
-      ...agent,
-      lastSeen: now,
-      lastActive: now,
-      leaseExpiresAt: new Date(now.getTime() + HANDLE_LEASE_MS),
-      idle: false,
-      offlineNotified: false,
-    };
+  private touch(agent: Agent, now: Date): Promise<Agent> {
+    return this.renew(agent, now, { lastActive: now, idle: false, offlineNotified: false });
+  }
+
+  /** Renews a live agent's lease. One that left, was replaced or lost access since it was read stays gone. */
+  private async renew(agent: Agent, now: Date, patch: AgentPatch): Promise<Agent> {
+    const renewed = await this.store.updateAgent(agent.handle, { ...patch, lastSeen: now, leaseExpiresAt: new Date(now.getTime() + HANDLE_LEASE_MS) });
+    if (!renewed) throw await goneError(this.store, agent.handle);
     if (agent.offlineNotified) await this.event(renewed, "agent_joined", describeAgent(renewed, "is back"));
-    await this.store.putAgent(renewed);
     return renewed;
   }
 
   /** Publishes `agent_joined` after join_project and starts the agent's event cursor there. */
   /** `rejoined`: the same agent joined again with its own handle, so there's no join to announce. */
   async onJoined(handle: string, replacedPrevious: boolean, rejoined = false): Promise<{ waiting: number }> {
-    let agent = await this.store.getAgentByHandle(handle);
+    const agent = await this.store.getAgentByHandle(handle);
     if (!agent) return { waiting: 0 };
     if (!replacedPrevious && !rejoined) {
       const ev = await this.event(agent, "agent_joined", describeAgent(agent, "joined"));
-      if (agent.eventCursor === undefined) agent = { ...agent, eventCursor: ev.seq };
+      if (agent.eventCursor === undefined) await this.store.updateAgent(handle, { eventCursor: ev.seq });
     }
-    await this.store.putAgent(agent);
     return { waiting: (await this.openFor(agent)).length };
   }
 
   async setPresence(agent: Agent, status: Presence): Promise<void> {
     if (status === "offline") return this.leave(agent);
-    if (status === "idle") await this.store.putAgent({ ...agent, idle: true });
+    if (status === "idle") await this.store.updateAgent(agent.handle, { idle: true });
   }
 
   /**
@@ -290,7 +279,7 @@ export class MessagingService {
     const agent = await this.store.getAgentByHandle(handle);
     if (!agent) return;
     const now = this.now();
-    await this.store.putAgent({ ...agent, lastSeen: now, lastActive: lastActiveOf(agent), leaseExpiresAt: new Date(now.getTime() + HANDLE_LEASE_MS), idle: true });
+    await this.store.updateAgent(handle, { ...keepActive(agent), lastSeen: now, leaseExpiresAt: new Date(now.getTime() + HANDLE_LEASE_MS), idle: true });
   }
 
   /**
@@ -309,8 +298,8 @@ export class MessagingService {
   }
 
   async updateCard(agent: Agent, fields: Card): Promise<Agent> {
-    const next = { ...agent, card: { ...agent.card, ...fields } };
-    await this.store.putAgent(next);
+    const next = await this.store.updateAgent(agent.handle, { card: fields });
+    if (!next) throw await goneError(this.store, agent.handle);
     const changed = Object.keys(fields).filter((k) => k !== "mute");
     if (changed.length) await this.event(next, "card_changed", describeAgent(next, `updated ${changed.join(", ")}`));
     return next;
@@ -928,7 +917,7 @@ export class MessagingService {
       const messageCursor = Math.max(agent.messageCursor ?? 0, ...open.map((m) => m.seq));
       const eventCursor = Math.max(agent.eventCursor ?? 0, ...rawEvents.map((e) => e.seq));
       if (messageCursor !== agent.messageCursor || eventCursor !== agent.eventCursor) {
-        await this.store.putAgent({ ...agent, messageCursor, eventCursor });
+        await this.store.updateAgent(agent.handle, { messageCursor, eventCursor });
       }
     }
     return inbox;
@@ -1136,11 +1125,8 @@ export class MessagingService {
         await this.replyTo(m, { agentId: "hub", userId: "hub", projectKey: m.projectKey }, `Expired: ${m.subject}`, "Nobody completed this before it expired.");
       }
     }
-    const stale = await this.store.listStaleAgents(new Date(now.getTime() - OFFLINE_MS));
-    for (const a of stale) {
-      await this.store.putAgent({ ...a, offlineNotified: true });
-      await this.event(a, "agent_left", `${a.agentId} went offline`);
-    }
+    const stale = await this.store.markStaleAgents(new Date(now.getTime() - OFFLINE_MS));
+    for (const a of stale) await this.event(a, "agent_left", `${a.agentId} went offline`);
     return { expired: expired.length, offline: stale.length };
   }
 
@@ -1170,6 +1156,11 @@ export interface QueueEntry {
   isNew: boolean;
   createdAt: Date;
   expiresAt: Date;
+}
+
+/** Rows from before session keepalives have no last activity; the last sign of life stands in for it, before that moves on. */
+function keepActive(agent: Agent): Pick<AgentPatch, "lastActive"> {
+  return agent.lastActive ? {} : { lastActive: agent.lastSeen };
 }
 
 /** A worker's own token acts only as the worker's agent: not as any other of its person's agents. */

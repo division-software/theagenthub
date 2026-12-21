@@ -112,6 +112,47 @@ function suite(name: string, makeStore: MakeStore) {
       expect(seenTokens.at(-1)).toBe("won-alice");
     });
 
+    it("never brings back an agent whose access was revoked while one of its calls was running", async () => {
+      const b = await join(bob, "reviewer");
+      const revoke = async () => {
+        repo.bob = null as never;
+        expect(await checker.check((await store.getMembership(bob.id, "github:101"))!)).toBe("revoked");
+      };
+      // A call that has read the agent, and writes after the revocation.
+      const running = await msgs.agent(bob, b);
+      await revoke();
+      await msgs.inbox(running);
+      await msgs.setPresence(running, "idle");
+      await expect(msgs.updateCard(running, { task: "still here" })).rejects.toMatchObject({ code: "ACCESS_REVOKED" });
+      expect(await store.getAgentByHandle(b)).toBeUndefined();
+
+      // The same with the revocation in the middle of a hook's call.
+      repo.bob = shop("write");
+      const again = await join(bob, "reviewer");
+      const getAgent = store.getAgent.bind(store);
+      store.getAgent = async (...q) => {
+        const found = await getAgent(...q);
+        store.getAgent = getAgent;
+        await revoke();
+        return found;
+      };
+      await expect(msgs.agentForHook(bob, { project: "github.com/acme/shop", agentName: "reviewer" })).rejects.toMatchObject({ code: "ACCESS_REVOKED" });
+      expect(await store.getAgentByHandle(again)).toBeUndefined();
+    });
+
+    it("refuses an agent whose person isn't a member any more, by handle and by name", async () => {
+      const b = await join(bob, "reviewer");
+      // A join that was still running when the membership was removed leaves its agent behind.
+      await store.deleteMembership(bob.id, "github:101");
+      await expect(msgs.agent(bob, b)).rejects.toMatchObject({ code: "ACCESS_REVOKED" });
+      await expect(msgs.agentReadOnly(bob, b)).rejects.toMatchObject({ code: "ACCESS_REVOKED" });
+      await expect(msgs.agentForHook(bob, { handle: b })).rejects.toMatchObject({ code: "ACCESS_REVOKED" });
+      await expect(msgs.agentForHook(bob, { project: "github.com/acme/shop", agentName: "reviewer" })).rejects.toMatchObject({ code: "ACCESS_REVOKED" });
+      await expect(msgs.sessionAlive(bob, { project: "github.com/acme/shop" })).rejects.toMatchObject({ code: "ACCESS_REVOKED" });
+      // Access checked again by a new join: a member again.
+      await expect(msgs.agent(bob, await join(bob, "reviewer"))).resolves.toMatchObject({ name: "reviewer" });
+    });
+
     it("re-checks access every 15 minutes and removes members who lost it", async () => {
       const a = await join(alice);
       const b = await join(bob, "reviewer");

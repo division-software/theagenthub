@@ -332,6 +332,20 @@ export interface Agent {
   messageCursor?: number | undefined;
 }
 
+/** What a live agent's own calls change. Fields left out keep their value, so calls that overlap don't undo each other. */
+export interface AgentPatch {
+  leaseExpiresAt?: Date;
+  lastSeen?: Date;
+  lastActive?: Date;
+  idle?: boolean;
+  offlineNotified?: boolean;
+  /** Cursors only move forward: a lower one is ignored. */
+  eventCursor?: number;
+  messageCursor?: number;
+  /** Card fields to set; the others stay. */
+  card?: Record<string, unknown>;
+}
+
 /** A message's routing only: the admin panel draws who talks to whom, never what they said. */
 export type Traffic = Pick<Message, "fromAgentId" | "toKind" | "toValue" | "claimedBy" | "type" | "status" | "createdAt">;
 
@@ -360,7 +374,10 @@ export interface Store {
 
   getAgent(userId: string, projectKey: string, name: string): Promise<Agent | undefined>;
   getAgentByHandle(handle: string): Promise<Agent | undefined>;
+  /** Places an agent on a project, for a join. Everything else goes through `updateAgent`, which can't bring one back. */
   putAgent(a: Agent): Promise<void>;
+  /** Changes a live agent; undefined, and nothing written, when no agent has this handle any more. */
+  updateAgent(handle: string, patch: AgentPatch): Promise<Agent | undefined>;
   /** Marks a handle as replaced by a newer join with the same name. */
   retireHandle(handle: string, reason: RetiredReason): Promise<void>;
   handleRetiredReason(handle: string): Promise<RetiredReason | undefined>;
@@ -379,8 +396,8 @@ export interface Store {
   removeProject(key: string): Promise<RemovedProject | undefined>;
   listAgents(projectKey: string): Promise<Agent[]>;
   listAgentsByUser(userId: string): Promise<Agent[]>;
-  /** Agents not seen since `before` that haven't had `agent_left` published yet. */
-  listStaleAgents(before: Date): Promise<Agent[]>;
+  /** Marks agents not seen since `before` as offline (`offlineNotified`), each once, and returns them. */
+  markStaleAgents(before: Date): Promise<Agent[]>;
   listMemberships(userId: string): Promise<Membership[]>;
 
   getMachine(id: string): Promise<Machine | undefined>;
@@ -630,6 +647,15 @@ export class MemoryStore implements Store {
   async putAgent(a: Agent) {
     this.agents.set(`${a.userId}|${a.projectKey}|${a.name}`, a);
   }
+  async updateAgent(handle: string, patch: AgentPatch) {
+    const a = await this.getAgentByHandle(handle);
+    if (!a) return undefined;
+    const given = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+    const next: Agent = { ...a, ...given, card: { ...a.card, ...patch.card } };
+    for (const k of ["eventCursor", "messageCursor"] as const) if (patch[k] !== undefined) next[k] = Math.max(a[k] ?? 0, patch[k]);
+    await this.putAgent(next);
+    return next;
+  }
   async retireHandle(handle: string, reason: RetiredReason) {
     this.retired.set(handle, reason);
   }
@@ -679,8 +705,10 @@ export class MemoryStore implements Store {
   async listAgentsByUser(userId: string) {
     return [...this.agents.values()].filter((a) => a.userId === userId);
   }
-  async listStaleAgents(before: Date) {
-    return [...this.agents.values()].filter((a) => a.lastSeen < before && !a.offlineNotified);
+  async markStaleAgents(before: Date) {
+    const stale = [...this.agents.values()].filter((a) => a.lastSeen < before && !a.offlineNotified).map((a) => ({ ...a, offlineNotified: true }));
+    for (const a of stale) await this.putAgent(a);
+    return stale;
   }
   async listMemberships(userId: string) {
     return [...this.memberships.values()].filter((m) => m.userId === userId);

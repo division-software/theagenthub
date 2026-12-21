@@ -362,6 +362,30 @@ function contract(name: string, make: () => Promise<Both>) {
       expect(await s.getAgent(u.id, "github:101", "main")).toBeUndefined();
     });
 
+    it("updates only the fields it's given on a live agent, never moves a cursor back, and never re-creates one", async () => {
+      const u = await s.createUser("uma", t0);
+      const later = new Date(t0.getTime() + 60e3);
+      await s.putAgent({ userId: u.id, projectKey: "github:101", name: "main", agentId: "uma/shop/main", handle: "ah_uma", leaseExpiresAt: t0, card: { task: "a", branch: "b" }, lastSeen: t0, messageCursor: 5 });
+      expect(await s.updateAgent("ah_uma", { card: { task: "c" }, eventCursor: 7 })).toMatchObject({ card: { task: "c", branch: "b" }, messageCursor: 5, eventCursor: 7, lastSeen: t0 });
+      expect(await s.updateAgent("ah_uma", { lastSeen: later, leaseExpiresAt: later, idle: true, messageCursor: 4, eventCursor: 9 })).toMatchObject({ card: { task: "c", branch: "b" }, messageCursor: 5, eventCursor: 9, lastSeen: later, leaseExpiresAt: later, idle: true });
+      expect(await s.updateAgent("ah_uma", {})).toMatchObject({ messageCursor: 5 });
+      await s.deleteAgent("ah_uma");
+      expect(await s.updateAgent("ah_uma", { lastSeen: later })).toBeUndefined();
+      expect(await s.getAgent(u.id, "github:101", "main")).toBeUndefined();
+    });
+
+    it("marks agents gone quiet once, and not one heard from since", async () => {
+      const u = await s.createUser("quin", t0);
+      const old = new Date(t0.getTime() - 3600e3);
+      const base = { userId: u.id, projectKey: "github:101", leaseExpiresAt: t0, card: {} };
+      await s.putAgent({ ...base, name: "quiet", agentId: "quin/shop/quiet", handle: "ah_quiet", lastSeen: old });
+      await s.putAgent({ ...base, name: "back", agentId: "quin/shop/back", handle: "ah_back", lastSeen: old });
+      await s.updateAgent("ah_back", { lastSeen: t0 });
+      expect((await s.markStaleAgents(new Date(t0.getTime() - 60e3))).map((a) => a.agentId)).toEqual(["quin/shop/quiet"]);
+      expect((await s.getAgentByHandle("ah_quiet"))?.offlineNotified).toBe(true);
+      expect(await s.markStaleAgents(new Date(t0.getTime() - 60e3))).toEqual([]);
+    });
+
     it("moves an agent to a name another agent held, keeping its handle", async () => {
       const u = await s.createUser("ivan", t0);
       const base = { userId: u.id, projectKey: "github:101", leaseExpiresAt: t0, card: {}, lastSeen: t0 };

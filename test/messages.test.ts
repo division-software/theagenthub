@@ -125,6 +125,22 @@ function suite(name: string, makeStore: MakeStore) {
       expect((await msgs.inbox(await agent(alice, a))).events.map((e) => e.summary)).toContain("bob/shop/reviewer is back");
     });
 
+    it("keeps a card change and the inbox place when an agent's calls overlap", async () => {
+      const { alice, bob } = users;
+      const a = await join(alice, "main");
+      const b = await join(bob, "reviewer", FILLED);
+      await msgs.send(await agent(alice, a), { to: "bob/shop/reviewer", type: "question", subject: "Q" });
+      // Three calls that each read the agent before any of them wrote.
+      const [x, y, z] = [await agent(bob, b), await agent(bob, b), await agent(bob, b)];
+      await msgs.inbox(x);
+      await msgs.updateCard(y, { task: "Checkout" });
+      await msgs.setPresence(z, "idle");
+      const now = (await store.getAgentByHandle(b))!;
+      expect(now.card).toMatchObject({ description: FILLED.description, task: "Checkout" });
+      expect(now.idle).toBe(true);
+      expect((await msgs.inbox(await agent(bob, b))).messages).toMatchObject([{ subject: "Q", new: false }]);
+    });
+
     it("gets an answer to a session that has left to its person's other sessions, and hands over what waited for it", async () => {
       const { alice, bob } = users;
       const asker = await join(bob, "old");
