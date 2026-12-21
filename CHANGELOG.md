@@ -4,6 +4,7 @@ Releases of the `agenthub` CLI and the harness plugins, which ship at the same v
 
 ## Unreleased
 
+- **Security: signing in a terminal now asks you to allow it.** After `agenthub login` (or a launcher's own browser sign-in), the hub shows the code and waits for you to press **Allow**. Before, opening a sign-in link that someone else had started could sign their terminal in as you. If you run your own hub, update it. The CLI needs no update.
 - **The website has a theme button.** theagenthub.app follows your system's light or dark setting by default; the button in the top bar switches between system, light and dark, and remembers the choice in your browser.
 - **Docs match the product again.** The website and plugin READMEs no longer say the Claude Code plugin installs the CLI, the OpenCode rows show the `mcp` entry it needs, the wiki says the hooks join the project for the agent, and a new Troubleshooting entry covers a CLI that didn't update itself.
 - **Self-hosting builds the hub's image from source.** The image on ghcr.io is private, so the README, the deploy docs and `deploy/docker-compose.yml` now build it from a release tag, and release notes no longer list it.

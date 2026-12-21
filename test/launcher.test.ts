@@ -141,9 +141,11 @@ async function deviceToken(who: string, resource?: string) {
   const start = await postForm("/oauth/device_authorization", { client_id: CLI_CLIENT_ID, ...(resource ? { resource } : {}) });
   const d = (await start.json()) as { device_code: string; user_code: string };
   const { page, callback } = await throughCodeHost(await postForm("/device", { user_code: d.user_code }), `${who}-code`);
+  const txn = /name="txn" value="([^"]+)"/.exec(await callback.text())![1]!;
+  const done = await postForm("/oauth/consent", { txn, decision: "allow" }, cookiesOf(callback));
   const tok = await postForm("/oauth/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: d.device_code, client_id: CLI_CLIENT_ID });
   const t = (await tok.json()) as { access_token: string; refresh_token: string; expires_in: number };
-  return { token: t.access_token, tokens: t, page, done: await callback.text() };
+  return { token: t.access_token, tokens: t, page, done: await done.text() };
 }
 
 /** An orchestrator token, through the consent page. */

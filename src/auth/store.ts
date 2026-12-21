@@ -38,7 +38,9 @@ export interface LoginTxn {
      * Signed in, waiting for the person to allow an orchestrator on the consent page. Its `instanceId` is
      * `CONSENT_TXN`, which no code host can have, so it can't be used as a sign-in round trip.
      */
-    | { kind: "consent"; request: AuthorizeRequest; userId: string };
+    | { kind: "consent"; request: AuthorizeRequest; userId: string }
+    /** The same, for a terminal's device sign-in: the terminal gets nothing until the person presses Allow. */
+    | { kind: "device-consent"; userCode: string; userId: string; instanceId: string; appInstalled?: boolean };
   expiresAt: Date;
 }
 

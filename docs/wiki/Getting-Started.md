@@ -24,7 +24,7 @@ agenthub login --hub https://hub.theagenthub.app
 agenthub status
 ```
 
-`login` shows a code to enter in the browser, then keeps the token in the OS keychain (or a 0600 file in `~/.config/agenthub`). The hooks refresh it themselves. You sign in once per machine, and that one sign-in also covers the [launcher](Launcher.md): `agenthub launcher` uses it instead of asking for another browser sign-in.
+`login` shows a code to enter in the browser. After you sign in with your code host, the page shows the code again and asks **Connect this terminal?**: press **Allow** if it matches the one in your terminal. If you didn't run `agenthub login` yourself, for example because someone sent you the link, press **Don't allow**: they would get access to your account. `login` then keeps the token in the OS keychain (or a 0600 file in `~/.config/agenthub`). The hooks refresh it themselves. You sign in once per machine, and that one sign-in also covers the [launcher](Launcher.md): `agenthub launcher` uses it instead of asking for another browser sign-in.
 
 The MCP tools sign in separately, through the harness's own OAuth flow, the first time the agent uses them. So at most you sign in twice: once with `agenthub login`, and once in the harness for the MCP tools.
 

@@ -8,9 +8,9 @@ import { authorizeUrl, CodeHostAuthError, type CodeHostAuth } from "./codehost.j
 import { createHmac } from "node:crypto";
 import { normalizeUserCode, randomToken, readSession, safeEqual, sha256, signSession, userCode, verifyPkce, verifySession } from "./crypto.js";
 import { ClientMetadataError, clientIdProblem, isMetadataClientId, type ClientMetadataResolver } from "./cimd.js";
-import { consentPage, deviceEntryPage, messagePage, pickerPage, successPage, type ClientOrigin } from "./pages.js";
+import { consentPage, deviceConsentPage, deviceEntryPage, messagePage, pickerPage, successPage, type ClientOrigin } from "./pages.js";
 import { isLoopbackRedirect, redirectMatches, validRedirect } from "./redirects.js";
-import type { AuthorizeRequest, AuthStore, HubUser, LoginTxn, OAuthClient } from "./store.js";
+import type { AuthorizeRequest, AuthStore, DeviceGrant, HubUser, LoginTxn, OAuthClient } from "./store.js";
 import { botFamily, type BotService } from "./bots.js";
 import { clientIp } from "./client-ip.js";
 import { RateLimiter } from "../messages/rate-limit.js";
@@ -503,12 +503,7 @@ export class AuthServer {
         if (!grant || grant.status !== "pending" || grant.expiresAt <= this.now()) {
           return html(res, 400, messagePage("Code expired", "Run agenthub login again."));
         }
-        await this.d.auth.putDeviceGrant({ ...grant, status: "approved", userId: user.id });
-        if (grant.resource === this.launcherResource) {
-          return html(res, 200, successPage("Machine connected", `agenthub launcher is signed in as ${user.login}. You can close this tab and return to your terminal.`));
-        }
-        const installed = await this.appInstalled(instance, tokens.accessToken);
-        return html(res, 200, successPage("You're signed in", `Signed in as ${user.login}. You can close this tab and return to your terminal.`, instance, installed));
+        return this.askDeviceConsent(res, grant, user, instance, tokens.accessToken);
       }
       case "dashboard":
         return redirect(res, "/dashboard");
@@ -517,6 +512,7 @@ export class AuthServer {
         return html(res, 200, successPage("Account linked", `${instance.displayName} is now linked to ${user.login}.`, instance, installed));
       }
       case "consent":
+      case "device-consent":
         return html(res, 400, messagePage("Sign-in expired", "Start signing in again from your app or terminal."));
     }
   }
@@ -622,16 +618,57 @@ export class AuthServer {
     html(res, 200, consentPage(client?.clientName ?? "An app", user.login, returnsTo.hostname, txn, origin, r.resource === this.orchestratorResource), { formAction: `'self' ${returnsTo.origin}` });
   }
 
+  /**
+   * Before a terminal gets a token: the person must press Allow, with the code in front of them to compare. Whoever
+   * started the sign-in entered the code, and a code host that already trusts the hub signs in without a click, so
+   * without this step opening someone else's sign-in link would hand them the account.
+   */
+  private async askDeviceConsent(res: ServerResponse, grant: DeviceGrant, user: HubUser, instance: ProviderInstance, accessToken: string) {
+    const launcher = grant.resource === this.launcherResource;
+    const appInstalled = launcher ? undefined : await this.appInstalled(instance, accessToken);
+    const txn = randomToken("", 24);
+    await this.d.auth.putLoginTxn({
+      state: txn,
+      instanceId: CONSENT_TXN,
+      purpose: { kind: "device-consent", userCode: grant.userCode, userId: user.id, instanceId: instance.id, ...(appInstalled === undefined ? {} : { appInstalled }) },
+      expiresAt: new Date(this.now().getTime() + TXN_TTL_MS),
+    });
+    const found = await this.findClient(grant.clientId);
+    const client = "error" in found ? undefined : found.client;
+    html(res, 200, deviceConsentPage(client?.clientName ?? "A terminal", user.login, grant.userCode, txn, launcher));
+  }
+
+  private async deviceConsent(res: ServerResponse, p: Extract<LoginTxn["purpose"], { kind: "device-consent" }>, user: HubUser, allow: boolean) {
+    const grant = await this.d.auth.getDeviceGrantByUserCode(p.userCode);
+    if (!grant || grant.status !== "pending" || grant.expiresAt <= this.now()) {
+      return html(res, 400, messagePage("Code expired", "Run the command in your terminal again."));
+    }
+    if (!allow) {
+      await this.d.auth.putDeviceGrant({ ...grant, status: "denied" });
+      return html(res, 200, messagePage("Not allowed", "Nothing was connected. You can close this tab."));
+    }
+    await this.d.auth.putDeviceGrant({ ...grant, status: "approved", userId: user.id });
+    if (grant.resource === this.launcherResource) {
+      return html(res, 200, successPage("Machine connected", `agenthub launcher is signed in as ${user.login}. You can close this tab and return to your terminal.`));
+    }
+    html(res, 200, successPage("You're signed in", `Signed in as ${user.login}. You can close this tab and return to your terminal.`, this.d.registry.get(p.instanceId), p.appInstalled));
+  }
+
   private async consent(req: IncomingMessage, res: ServerResponse) {
     const form = (await readBody(req, "form")) as URLSearchParams | undefined;
     const txn = await this.d.auth.takeLoginTxn(form?.get("txn") ?? "");
     const expired = () => html(res, 400, messagePage("Request expired", "Start connecting the app again."));
-    if (!txn || txn.instanceId !== CONSENT_TXN || txn.purpose.kind !== "consent" || txn.expiresAt <= this.now()) return expired();
-    const { request: r, userId } = txn.purpose;
-    if ((await this.activeSession(req))?.id !== userId) {
+    if (!txn || txn.instanceId !== CONSENT_TXN || txn.expiresAt <= this.now()) return expired();
+    const p = txn.purpose;
+    if (p.kind !== "consent" && p.kind !== "device-consent") return expired();
+    const user = await this.activeSession(req);
+    if (!user || user.id !== p.userId) {
       return html(res, 403, messagePage("Not signed in here", "Answer in the same browser you signed in with."));
     }
-    if (form?.get("decision") !== "allow") {
+    const allow = form?.get("decision") === "allow";
+    if (p.kind === "device-consent") return this.deviceConsent(res, p, user, allow);
+    const { request: r, userId } = p;
+    if (!allow) {
       return redirect(res, withParams(r.redirectUri, { error: "access_denied", error_description: "access was not allowed", state: r.state }));
     }
     await this.redirectWithCode(res, r, userId);
