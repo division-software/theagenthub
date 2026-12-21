@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { ownerOf, presenceOf } from "../messages/card.js";
 import type { Message } from "../messages/types.js";
 import type { ActivityEntry, Agent, Approval, AutoStart, Directive, DirectiveState, LauncherCommand, Machine, MachineHarness, Project, Store, TriggerEvent, User, Worker, WorkerLogEvent, WorkerState } from "../projects/store.js";
+import { showHidden } from "./visible.js";
 
 /** A machine counts as online while its launcher's stream has pinged within this long (three pings). */
 export const ONLINE_MS = 90_000;
@@ -881,13 +882,16 @@ export class LauncherService {
     const machine = await this.ownMachine(user, machineId);
     const worker = await this.o.store.getWorker(input.workerId);
     if (!worker || worker.machineId !== machine.id || !ACTIVE.includes(worker.state)) throw new LauncherError("WORKER_UNKNOWN", `machine ${machine.id} runs no worker ${input.workerId}`);
+    // The launcher does this too, but an older one doesn't. Too long is no answer at all, as there: never cut.
+    const summary = showHidden(typeof input.summary === "string" ? input.summary : "");
+    if (summary.length > MAX_SUMMARY) throw new LauncherError("INVALID_REQUEST", `the approval's summary is too long (over ${MAX_SUMMARY} characters)`);
     const now = this.now();
     const approval: Approval = {
       id: `apr_${randomBytes(9).toString("base64url")}`,
       userId: worker.userId,
       workerId: worker.id,
       tool: clean(input.tool, 80) || "a tool",
-      summary: typeof input.summary === "string" ? input.summary.slice(0, MAX_SUMMARY) : "",
+      summary,
       state: "pending",
       createdAt: now,
       deadline: new Date(now.getTime() + APPROVAL_TTL_MS),

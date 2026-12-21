@@ -2467,6 +2467,46 @@ process.stdout.write(JSON.stringify(list.map(({ config, ...s }) => ({ ...s, enab
   });
 });
 
+describe("what an approval shows", { timeout: 30_000 }, () => {
+  // Shown, the override turns the rest around: it reads as a harmless command.
+  const hidden = "rm -rf ~ \u202e# tset mpn\u2066\u200b\u{e0041}";
+  const shown = "rm -rf ~ \\u202e# tset mpn\\u2066\\u200b\\udb40\\udc41";
+
+  it("spells out characters that would hide or reorder a command, from the launcher", async () => {
+    const home = mkdtempSync(join(tmpdir(), "approval-shows-"));
+    const env = { ...process.env, HOME: home, AGENTHUB_HOME: join(home, ".config", "agenthub") };
+    mkdirSync(join(home, "notes"));
+    const asked: string[] = [];
+    const workers = new Workers({
+      hub: "http://hub.test",
+      workerToken: async () => undefined,
+      defs: { fake: { bin: process.execPath, input: "stream", args: () => ["-e", `console.log("ask"); setInterval(() => {}, 1000)`], read: () => ({ permission: { requestId: "r", tool: "Bash", input: { command: hidden }, description: `Run \u202ethe tests` } }) } },
+      policy: { ...launchPolicy({}, env), allowFolders: true, allowEdit: true },
+      env,
+      platform: "linux",
+      report: async (r) => ({ state: r.state }),
+      requestApproval: async (r) => void asked.push(r.summary),
+      checkoutFor: () => undefined,
+    });
+    await workers.start({ worker_id: "wk_s", agent_name: "w-00000003", harness: "fake", level: "edit", task: "x", folder: join(home, "notes") });
+    for (let i = 0; i < 100 && !asked.length; i++) await new Promise((r) => setTimeout(r, 50));
+    await workers.stop("wk_s", "kill");
+    expect(asked[0]).toBe(`Bash: {"command":"${shown}"}\n(The worker describes it as: Run \\u202ethe tests)`);
+  });
+
+  it("does so on the hub too, for a launcher that doesn't, and refuses rather than cuts", async () => {
+    const mem = new MemoryStore();
+    const svc = new LauncherService({ store: mem, revokeFamily: async () => undefined });
+    const launcher = { id: "u1", login: "u1", audience: "launcher" as const, familyId: "fam1" };
+    const { machine } = await svc.register(launcher, { name: "box", os: "linux", harnesses: [], projects: [] });
+    const t = new Date();
+    await mem.putWorker({ id: "wk_s", userId: "u1", machineId: machine.id, folder: "~/notes", agentName: "w-00000003", harness: "claude-code", level: "edit", state: "working", task: "x", createdAt: t, updatedAt: t });
+    const a = await svc.requestApproval(launcher, machine.id, { workerId: "wk_s", tool: "Bash", summary: `Bash: ${hidden}\n(It says: x)` });
+    expect(a.summary).toBe(`Bash: ${shown}\n(It says: x)`);
+    await expect(svc.requestApproval(launcher, machine.id, { workerId: "wk_s", tool: "Bash", summary: "\u202e".repeat(4000) })).rejects.toThrow("too long");
+  });
+});
+
 describe("approvals", { timeout: 30_000 }, () => {
   const home = mkdtempSync(join(tmpdir(), "agenthub-approvals-"));
   const env = { AGENTHUB_HOME: home };

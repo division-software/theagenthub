@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:p
 import { createInterface } from "node:readline";
 import { withoutCredentials } from "./checkouts.js";
 import { configDir } from "./paths.js";
+import { showHidden } from "../launcher/visible.js";
 
 /**
  * Workers on this machine: agent sessions `agenthub launcher` starts when the person's orchestrator asks. Each runs
@@ -1108,10 +1109,10 @@ export class Workers {
       if (run.def.answerPermission && run.child.stdin?.writable) run.child.stdin.write(run.def.answerPermission(req, allow) + "\n");
     };
     // The person sees exactly what would run, first and whole. An input too long to show is refused, never cut.
-    const input = JSON.stringify(req.input ?? {});
+    const input = showHidden(JSON.stringify(req.input ?? {}));
     if (input.length > MAX_APPROVAL_INPUT) return say(false);
-    const said = req.description ? `\n(The worker describes it as: ${req.description.replace(/\s+/g, " ").slice(0, 300)})` : "";
-    const summary = `${req.tool}: ${input}${said}`;
+    const said = req.description ? `\n(The worker describes it as: ${showHidden(req.description.replace(/\s+/g, " ")).slice(0, 300)})` : "";
+    const summary = `${showHidden(req.tool)}: ${input}${said}`;
     // In order with its reports, so a "working" sent earlier can't land after the hub's "waiting_approval".
     const asking = this.enqueue(workerId, async () => this.d.requestApproval?.({ workerId, tool: req.tool, summary })).catch(() => undefined);
     run.asking.set(req.requestId, asking);
