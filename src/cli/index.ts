@@ -219,10 +219,15 @@ async function main(argv: string[]): Promise<number> {
         if (cliHooksFile("claude-code", process.cwd())) return 0;
       }
       const { wait } = await import("./wait.js");
+      const { harnessParents } = await import("./keepalive.js");
       const ac = new AbortController();
       process.once("SIGINT", () => ac.abort());
       process.once("SIGTERM", () => ac.abort());
-      const result = await wait({ payload, signal: ac.signal, ...(max > 0 ? { maxMs: max * 1000 } : {}) }, { store: credentialStore() });
+      const result = await wait({ payload, signal: ac.signal, ...(max > 0 ? { maxMs: max * 1000 } : {}) }, {
+        store: credentialStore(),
+        // Kimi Code's was started detached, by a hook that's already done.
+        parents: deliver === "kimi" ? [] : harnessParents(),
+      });
       if (deliver === "kimi") {
         const { deliverToKimi } = await import("./kimi.js");
         if (result.code === 2 && result.text && typeof payload?.session_id === "string") await deliverToKimi(payload.session_id, result.text);

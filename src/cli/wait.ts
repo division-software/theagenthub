@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CredentialStore } from "./credentials.js";
 import { withFileLock, writeFileAtomic } from "./files.js";
+import { processAlive } from "./keepalive.js";
 import { cacheDir } from "./paths.js";
 import { formatInbox, gitRemotes, hookAgentName, inSubagent, onHub, payloadCwd, sessionKey, type InboxResponse } from "./notify.js";
 import { accessToken, type Fetch } from "./session.js";
@@ -19,7 +20,8 @@ import { readEvents } from "./watch.js";
  *
  * Only one waiter runs per session: each one claims `wait-<session key>.json`, and stops
  * when another claims it or when the file is gone. `agenthub notify` removes it on the
- * next prompt and at session end, so a waiter never outlives the idle spell it was for.
+ * next prompt and at session end. It also stops when the harness that started it is gone,
+ * so a waiter never outlives the idle spell it was for.
  *
  * `fyi` messages don't wake the agent unless AGENTHUB_WAKE=all. Since the stream has
  * moved past them, they're kept in `pending-<session key>.json` and shown with the next
@@ -45,6 +47,10 @@ export interface WaitDeps {
   /** How often to check that this waiter still holds the claim. */
   claimCheckMs?: number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** The harness and the shells between it and this process (`harnessParents`): it stops once one of them is gone. */
+  parents?: number[];
+  /** Whether a process runs. Overridable for tests. */
+  alive?: (pid: number) => boolean;
 }
 
 export interface WaitResult {
@@ -282,13 +288,17 @@ export async function wait(opts: WaitOptions, deps: WaitDeps): Promise<WaitResul
   const claim = claimFile(env, key);
   mkdirSync(join(claim, ".."), { recursive: true, mode: 0o700 });
   writeFileSync(claim, JSON.stringify({ id, pid: process.pid, at: now() }));
-  const holds = () => {
+  const alive = deps.alive ?? processAlive;
+  const orphaned = () => (deps.parents ?? []).some((pid) => !alive(pid));
+  const claimed = () => {
     try {
       return (JSON.parse(readFileSync(claim, "utf8")) as { id: string }).id === id;
     } catch {
       return false;
     }
   };
+
+  const holds = () => claimed() && !orphaned();
 
   const ac = new AbortController();
   const stop = () => ac.abort();
@@ -354,6 +364,7 @@ export async function wait(opts: WaitOptions, deps: WaitDeps): Promise<WaitResul
             // The stream has moved past these, so they wait on disk for the next notice
             // (or the wake), written at once so a prompt arriving now finds them.
             addPending(env, key, data);
+            if (!holds()) return NOTHING;
           } else if (ev.event === "end") {
             const { reason } = JSON.parse(ev.data) as { reason: string };
             if (reason === "left" || reason === "replaced" || reason === "revoked") return NOTHING;
@@ -370,7 +381,7 @@ export async function wait(opts: WaitOptions, deps: WaitDeps): Promise<WaitResul
     clearInterval(check);
     opts.signal?.removeEventListener("abort", stop);
     ac.abort();
-    if (holds()) rmSync(claim, { force: true });
+    if (claimed()) rmSync(claim, { force: true });
   }
 }
 

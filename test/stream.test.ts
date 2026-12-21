@@ -8,9 +8,10 @@ import { deliverToKimi, kimiServers } from "../src/cli/kimi.js";
 import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { notify, notifyHook, sessionKey, type NotifyFormat } from "../src/cli/notify.js";
-import { actSetting, claimFile, directivesOn, releaseWaiter, wait, wakeMode, wakeSetting } from "../src/cli/wait.js";
+import { actSetting, claimFile, directivesOn, releaseWaiter, takePending, wait, wakeMode, wakeSetting } from "../src/cli/wait.js";
 import { writeSettings } from "../src/cli/settings.js";
 import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { presenceOf } from "../src/messages/card.js";
 import { migrate } from "../src/db/migrate.js";
 import { PgStore } from "../src/db/pg-store.js";
@@ -370,6 +371,39 @@ describe("agenthub wait", () => {
     await launchers.replyDirective(agent, id2, "Pushed agenthub/rebase.");
     await notify({ format: "codex", event: "stop", payload: { last_assistant_message: "All done." } }, { store: deps.store, env: { ...deps.env, AGENTHUB_WAKE: "0" }, remotes: deps.remotes, now: later });
     expect(await store.getDirective(id2)).toMatchObject({ state: "done", reply: "Pushed agenthub/rebase." });
+  });
+
+  it("stops when the harness is gone, and keeps a message that came too late for it", async () => {
+    const { deps, env, key, sender } = await setup("orphan");
+    let running = true;
+    const watched = { ...deps, parents: [4242], alive: () => running };
+    const done = wait({ maxMs: 5000 }, watched);
+    await settle();
+    running = false;
+    expect(await done).toEqual({ code: 0, text: "" });
+    expect(existsSync(claimFile(env, key))).toBe(false);
+
+    // Gone between two checks: nobody is left to wake, so the message waits for when the session is resumed.
+    running = true;
+    const late = wait({ maxMs: 5000 }, { ...watched, claimCheckMs: 60_000 });
+    await settle();
+    running = false;
+    await messages.send(sender, { to: "bob/shop/orphan", type: "question", subject: "still there?", body: "?" });
+    expect(await late).toEqual({ code: 0, text: "" });
+    expect(takePending(env, key)?.messages.map((m) => m.subject)).toEqual(["still there?"]);
+  });
+
+  it("watches the harness behind the shells that run a hook", async () => {
+    // This process stands in for the harness: node, then sh, then sh, then the hook.
+    const src = new URL("../src/cli/keepalive.ts", import.meta.url).href;
+    const hook = `const { harnessParents } = await import(${JSON.stringify(src)}); process.stdout.write(JSON.stringify(harnessParents()));`;
+    const child = spawn("sh", ["-c", 'sh -c \'"$0" --import tsx --input-type=module -e "$1"; :\' "$0" "$1"; :', process.execPath, hook], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    await new Promise((r) => child.on("close", r));
+    const pids = JSON.parse(out) as number[];
+    expect(pids).toHaveLength(3);
+    expect(pids.slice(1)).toEqual([child.pid, process.pid]);
   });
 
   it("with wake ask, wakes the agent but has it ask the user before acting", async () => {

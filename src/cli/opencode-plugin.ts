@@ -166,6 +166,10 @@ export const AgentHub = async ({ directory, client }) => {
       const text = await notify("post-tool", input.sessionID, directory);
       if (text && typeof output.output === "string") output.output += "\\n\\n<agenthub>\\n" + text + "\\n</agenthub>";
     },
+    // Newer versions of OpenCode 1 say when they unload the plugin.
+    dispose: async () => {
+      for (const child of waiting.values()) child.kill();
+    },
     // Presence updates don't block OpenCode, but run one at a time so "offline" can't be
     // overtaken by an earlier "idle".
     event: async ({ event }) => {

@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { CredentialStore } from "./credentials.js";
 import { cacheDir } from "./paths.js";
 import { accessToken, type Fetch } from "./session.js";
@@ -104,6 +104,30 @@ export function parentChain(depth = 4): number[] {
       const ppid = Number(execFileSync("ps", ["-o", "ppid=", "-p", String(out.at(-1))], { stdio: ["ignore", "pipe", "ignore"], timeout: 1000 }).toString().trim());
       if (!(ppid > 1)) break;
       out.push(ppid);
+    } catch {
+      break;
+    }
+  }
+  return out;
+}
+
+const SHELL = /^-?(?:sh|bash|dash|ash|zsh|ksh|fish|busybox)$/;
+
+/**
+ * The harness that started this process and the shells it did so through, nearest first: once one of them is gone,
+ * nobody reads what this process prints. Empty when it was started detached. On Windows it's only the direct parent.
+ */
+export function harnessParents(depth = 5): number[] {
+  const out: number[] = [];
+  let pid = process.ppid;
+  while (pid > 1 && out.length < depth) {
+    out.push(pid);
+    if (process.platform === "win32") break;
+    try {
+      const line = execFileSync("ps", ["-o", "ppid=,comm=", "-p", String(pid)], { stdio: ["ignore", "pipe", "ignore"], timeout: 1000 }).toString().trim();
+      const [, ppid, name] = /^(\d+)\s+(.*)$/.exec(line) ?? [];
+      if (!name || !SHELL.test(basename(name))) break;
+      pid = Number(ppid);
     } catch {
       break;
     }
