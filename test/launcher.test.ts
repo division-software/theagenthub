@@ -1760,7 +1760,15 @@ describe("a worker's end", () => {
     await svc.workerEvent(launcher, machine.id, { workerId: w.id, state: "working" });
     const name = (await mem.getWorker(w.id))!.agentName;
     await mem.putAgent({ userId: "u1", projectKey: "github:1", name, agentId: `u1/shop/${name}`, handle: "h-w", leaseExpiresAt: new Date(t.getTime() + 3600e3), card: {}, lastSeen: t });
+    // The event wakes the agent's own streams, so it's gone by the time they look.
+    const addEvent = mem.addEvent.bind(mem);
+    let atEvent: unknown = "no event";
+    mem.addEvent = async (e) => {
+      atEvent = await mem.getAgentByHandle("h-w");
+      return addEvent(e);
+    };
     await svc.workerEvent(launcher, machine.id, { workerId: w.id, state: "stopped" });
+    expect(atEvent).toBeUndefined();
     expect(await mem.getAgent("u1", "github:1", name)).toBeUndefined();
     expect(await mem.handleRetiredReason("h-w")).toBe("left");
     expect(mem.events.at(-1)).toMatchObject({ kind: "agent_left", agentId: `u1/shop/${name}`, summary: `u1/shop/${name} left (its worker ended)` });

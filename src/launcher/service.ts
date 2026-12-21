@@ -519,10 +519,10 @@ export class LauncherService {
     if (!w.projectKey) return;
     const agent = await this.o.store.getAgent(w.userId, w.projectKey, w.agentName);
     if (!agent) return;
-    await this.o.store.addEvent({ projectKey: agent.projectKey, kind: "agent_left", agentId: agent.agentId, summary: `${agent.agentId} left (its worker ended)`, createdAt: now });
     await this.o.store.retireHandle(agent.handle, "left");
     await this.o.store.deleteAgent(agent.handle);
     await this.o.store.handOverMessages(agent.projectKey, agent.agentId, ownerOf(agent));
+    await this.o.store.addEvent({ projectKey: agent.projectKey, kind: "agent_left", agentId: agent.agentId, summary: `${agent.agentId} left (its worker ended)`, createdAt: now });
   }
 
   /**
