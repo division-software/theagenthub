@@ -114,6 +114,7 @@ export async function notify(opts: NotifyOptions, deps: NotifyDeps): Promise<str
 
 /** Like `notify`, with the stderr and exit code that a Stop hook in Kimi Code needs. Never throws. */
 export async function notifyHook(opts: NotifyOptions, deps: NotifyDeps): Promise<HookOutput> {
+  if (opts.format === "claude-code" && inSubagent(opts.payload)) return { stdout: "" };
   try {
     const event = opts.event ?? HOOK_EVENTS[String(opts.payload?.hook_event_name ?? "")] ?? "post-tool";
     const update = deps.version ? versionLine(event, deps.version, deps) : Promise.resolve("");
@@ -165,6 +166,14 @@ const STOP_BLOCK: Partial<Record<NotifyFormat, (reason: string) => HookOutput>> 
  * gets the session-start notice instead. Kimi Code's first prompt, Crush's first tool call.
  */
 const FIRST_EVENT_STARTS: Partial<Record<NotifyFormat, NotifyEvent>> = { kimi: "prompt", crush: "post-tool" };
+
+/**
+ * Whether Claude Code ran the hook for a subagent's tool call: it sends the main session's session_id then, plus an
+ * agent_id. The inbox read there would hand the main session's messages and directives to the subagent.
+ */
+export function inSubagent(payload: Record<string, unknown> | undefined): boolean {
+  return typeof payload?.agent_id === "string" && payload.agent_id !== "";
+}
 
 /** The working directory from a hook payload, which harnesses name differently. */
 export function payloadCwd(payload: Record<string, unknown> | undefined): string | undefined {

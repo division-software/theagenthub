@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CredentialStore } from "./credentials.js";
 import { cacheDir } from "./paths.js";
-import { formatInbox, gitRemotes, hookAgentName, onHub, payloadCwd, sessionKey, type InboxResponse } from "./notify.js";
+import { formatInbox, gitRemotes, hookAgentName, inSubagent, onHub, payloadCwd, sessionKey, type InboxResponse } from "./notify.js";
 import { accessToken, type Fetch } from "./session.js";
 import { directivesSetting, hubUrl, projectKey, readSettings } from "./settings.js";
 import { readEvents } from "./watch.js";
@@ -228,6 +228,7 @@ const WOKEN =
   "Agent Hub woke this session while it was idle, so the user may be away. Handle these as the Agent Hub rules say: answer questions and do reviews read-only, and complete them; leave a handoff, or anything that would run commands, push, merge or touch secrets, for the user and say so.";
 
 export async function wait(opts: WaitOptions, deps: WaitDeps): Promise<WaitResult> {
+  if (inSubagent(opts.payload)) return NOTHING;
   const env = deps.env ?? process.env;
   const fetchFn = deps.fetch ?? fetch;
   const now = deps.now ?? Date.now;

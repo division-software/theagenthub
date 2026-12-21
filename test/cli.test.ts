@@ -10,10 +10,10 @@ import { FileCredentialStore } from "../src/cli/credentials.js";
 import { KIMI_BEGIN, hookFile, installHooks, uninstallHooks } from "../src/cli/hooks.js";
 import { pathToFileURL } from "node:url";
 import { login } from "../src/cli/login.js";
-import { hookAgentName, notify, payloadCwd } from "../src/cli/notify.js";
+import { hookAgentName, notify, payloadCwd, sessionKey } from "../src/cli/notify.js";
 import { legacySettings, settingsCommand } from "../src/cli/settings-command.js";
 import { directivesSetting, readSettings, writeSettings } from "../src/cli/settings.js";
-import { directivesOn } from "../src/cli/wait.js";
+import { claimFile, directivesOn } from "../src/cli/wait.js";
 import { keepalive, keepaliveFile, stopKeepalive, type KeepaliveTarget } from "../src/cli/keepalive.js";
 import { accessToken } from "../src/cli/session.js";
 import { MessagingService } from "../src/messages/service.js";
@@ -539,6 +539,39 @@ describe("agenthub notify against a hub", () => {
     writeFileSync(join(home, "config.json"), JSON.stringify({ directives: "on", directives_projects: { "github.com/acme/shop": "off" } }));
     await start();
     expect(asked.pop()).not.toContain("directives=1");
+  });
+
+  it("keeps a Claude Code subagent's tool calls away from the main session's messages and directives", async () => {
+    const home = tmp();
+    const creds = new FileCredentialStore(home);
+    creds.set({ hub: "http://hub.test", accessToken: "t", accessExpiresAt: FAR, refreshToken: "r" });
+    const env = { AGENTHUB_HOME: home, AGENTHUB_URL: "http://hub.test" };
+    const calls: string[] = [];
+    // A hub that hands a directive over once, as the real one does.
+    let queued = [{ id: "dir_1", text: "Run the migration", sent_at: "" }];
+    const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/providers") return Response.json({ providers: [{ canonicalBase: "github.com", remoteAliases: [] }] });
+      calls.push(`${path} ${String(init?.body ?? "")}`);
+      if (path !== "/api/inbox") return Response.json({});
+      const directives = queued;
+      queued = [];
+      return Response.json({ agent_id: "a/x", messages: [], events: [], directives });
+    }) as typeof fetch;
+    const deps = { store: creds, env, fetch: fetchFn, remotes: () => ({ origin: "git@github.com:acme/shop.git" }), branch: () => undefined };
+    const run = (payload: Record<string, unknown>) => notify({ format: "claude-code", payload: { session_id: "S", ...payload } }, deps);
+    const claim = claimFile(env, sessionKey("http://hub.test", "git@github.com:acme/shop.git", hookAgentName({ session_id: "S" }, {})));
+    mkdirSync(join(home, "cache"), { recursive: true });
+    writeFileSync(claim, "{}");
+
+    expect(await run({ hook_event_name: "PostToolUse", agent_id: "sub_1", agent_type: "Explore" })).toBe("");
+    expect(calls).toEqual([]);
+    // Nor does it end the wait of a main session that went idle meanwhile.
+    expect(existsSync(claim)).toBe(true);
+    // The main session's next tool call gets it, with no wait for the 30-second throttle. A session started with
+    // --agent has an agent_type but no agent_id: it's the main session.
+    expect(await run({ hook_event_name: "PostToolUse", agent_type: "reviewer" })).toContain("Run the migration");
+    expect(existsSync(claim)).toBe(false);
   });
 
   it("stays silent off the hub, when signed out, and on errors", async () => {
