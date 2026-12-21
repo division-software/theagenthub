@@ -341,8 +341,17 @@ export interface Store {
   listLinkedAccounts(userId: string): Promise<LinkedAccount[]>;
 
   getProjectByKey(key: string): Promise<Project | undefined>;
+  /** The project at a path, or once there. When a new repo took over a renamed one's path, the one there now. */
   getProjectByAlias(projectId: string): Promise<Project | undefined>;
+  /** Writes the whole project. For a project that exists, use the two updates below: each leaves the other's fields alone. */
   upsertProject(p: Project): Promise<void>;
+  /**
+   * Records where the code host says the repo is now and whether it's public. The path becomes this project's alone:
+   * another one that had it was renamed or deleted. Undefined when there's no such project.
+   */
+  updateProjectRepo(key: string, projectId: string, isPublic: boolean): Promise<Project | undefined>;
+  /** Changes who may join. Undefined when there's no such project. */
+  updateProjectSettings(key: string, change: Partial<Pick<Project, "membershipMode" | "minAccess">>): Promise<Project | undefined>;
   /** Every project on the hub, oldest first. For the operator's admin panel. */
   listProjects(): Promise<Project[]>;
 
@@ -605,11 +614,26 @@ export class MemoryStore implements Store {
     return this.projects.get(key);
   }
   async getProjectByAlias(projectId: string) {
-    for (const p of this.projects.values()) if (p.aliases.includes(projectId)) return p;
-    return undefined;
+    const now = (p: Project) => (p.projectId === projectId ? 1 : 0);
+    return [...this.projects.values()].filter((p) => p.aliases.includes(projectId)).sort((a, b) => now(b) - now(a) || b.createdAt.getTime() - a.createdAt.getTime())[0];
   }
   async upsertProject(p: Project) {
     this.projects.set(p.key, { ...p, aliases: [...p.aliases] });
+  }
+  async updateProjectRepo(key: string, projectId: string, isPublic: boolean) {
+    const p = this.projects.get(key);
+    if (!p) return undefined;
+    for (const [k, o] of this.projects) if (k !== key && o.aliases.includes(projectId)) this.projects.set(k, { ...o, aliases: o.aliases.filter((a) => a !== projectId) });
+    const next = { ...p, projectId, isPublic, aliases: p.aliases.includes(projectId) ? p.aliases : [...p.aliases, projectId] };
+    this.projects.set(key, next);
+    return next;
+  }
+  async updateProjectSettings(key: string, change: Partial<Pick<Project, "membershipMode" | "minAccess">>) {
+    const p = this.projects.get(key);
+    if (!p) return undefined;
+    const next = { ...p, membershipMode: change.membershipMode ?? p.membershipMode, minAccess: change.minAccess ?? p.minAccess };
+    this.projects.set(key, next);
+    return next;
   }
   async listProjects() {
     return [...this.projects.values()].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());

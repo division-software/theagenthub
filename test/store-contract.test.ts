@@ -329,6 +329,29 @@ function contract(name: string, make: () => Promise<Both>, old: (projectKey: str
       expect((await s.listProjects()).map((x) => x.projectId)).toContain("github.com/acme/store");
     });
 
+    it("follows a repo's path and visibility without touching the project's settings, and settings without touching the repo", async () => {
+      const p = { key: "github:120", projectId: "github.com/acme/one", instanceId: "github", externalId: "120", aliases: ["github.com/acme/one"], isPublic: true, membershipMode: "auto" as const, minAccess: "write" as const, createdAt: t0 };
+      await s.upsertProject(p);
+      expect(await s.updateProjectSettings(p.key, { membershipMode: "approval" })).toMatchObject({ membershipMode: "approval", minAccess: "write" });
+      expect(await s.updateProjectRepo(p.key, "github.com/acme/uno", false)).toMatchObject({ projectId: "github.com/acme/uno", aliases: ["github.com/acme/one", "github.com/acme/uno"], isPublic: false, membershipMode: "approval" });
+      expect(await s.updateProjectSettings(p.key, { minAccess: "read" })).toMatchObject({ projectId: "github.com/acme/uno", isPublic: false, membershipMode: "approval", minAccess: "read" });
+      expect(await s.getProjectByKey(p.key)).toEqual({ ...p, projectId: "github.com/acme/uno", aliases: ["github.com/acme/one", "github.com/acme/uno"], isPublic: false, membershipMode: "approval", minAccess: "read" });
+      expect(await s.updateProjectRepo("github:none", "github.com/acme/none", false)).toBeUndefined();
+      expect(await s.updateProjectSettings("github:none", { minAccess: "read" })).toBeUndefined();
+    });
+
+    it("gives a path to the repo that has it now, not the one that had it before", async () => {
+      const p = { key: "github:121", projectId: "github.com/acme/reused", instanceId: "github", externalId: "121", aliases: ["github.com/acme/reused"], isPublic: false, membershipMode: "auto" as const, minAccess: "write" as const, createdAt: t0 };
+      await s.upsertProject(p);
+      await s.updateProjectRepo(p.key, "github.com/acme/moved", false);
+      // Two projects with one alias, as hubs stored it before paths were released: the one that's there now wins.
+      await s.upsertProject({ ...p, key: "github:122", externalId: "122", createdAt: new Date(t0.getTime() + 1000) });
+      expect((await s.getProjectByAlias("github.com/acme/reused"))?.key).toBe("github:122");
+      await s.updateProjectRepo("github:122", "github.com/acme/reused", false);
+      expect((await s.getProjectByKey(p.key))?.aliases).toEqual(["github.com/acme/moved"]);
+      expect((await s.getProjectByAlias("github.com/acme/moved"))?.key).toBe(p.key);
+    });
+
     it("stores memberships and invites", async () => {
       const u = await s.createUser("dave", t0);
       await s.putMembership({ userId: u.id, projectKey: "github:101", role: "member", source: "repo-access", status: "pending", checkedAt: t0 });

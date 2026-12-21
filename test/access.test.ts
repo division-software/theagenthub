@@ -6,6 +6,7 @@ import { PgStore } from "../src/db/pg-store.js";
 import { Sealer } from "../src/db/seal.js";
 import { MessagingService } from "../src/messages/service.js";
 import { AccessChecker } from "../src/projects/access.js";
+import { ProjectAdminService } from "../src/projects/admin.js";
 import { JoinService } from "../src/projects/join.js";
 import { MemoryStore, type Store, type User } from "../src/projects/store.js";
 import { CodeHostError, type CodeHostClient } from "../src/providers/clients.js";
@@ -22,6 +23,8 @@ function suite(name: string, makeStore: MakeStore) {
     let clock: Date;
     let repo: Record<string, RepoInfo | "error" | "401">;
     let seenTokens: string[];
+    /** Runs while the code host is being asked about a repo. */
+    let onLookup: (() => Promise<void>) | undefined;
     let refreshes: number;
     let refreshResult: () => Promise<{ accessToken: string; refreshToken?: string; expiresAt?: Date }>;
     let joins: JoinService;
@@ -38,6 +41,7 @@ function suite(name: string, makeStore: MakeStore) {
       store = await makeStore();
       clock = new Date("2026-11-11T12:00:00Z");
       seenTokens = [];
+      onLookup = undefined;
       refreshes = 0;
       const config = enterpriseConfig();
       const registry = new ProviderRegistry(config.instances);
@@ -53,6 +57,7 @@ function suite(name: string, makeStore: MakeStore) {
       const client: CodeHostClient = {
         async getRepo(token) {
           seenTokens.push(token);
+          await onLookup?.();
           const r = repo[who(token)];
           if (r === "error") throw new CodeHostError("github", 502, "bad gateway");
           if (r === "401") throw new CodeHostError("github", 401, "revoked");
@@ -191,6 +196,24 @@ function suite(name: string, makeStore: MakeStore) {
       const p = await store.getProjectByKey("github:101");
       expect(p?.projectId).toBe("github.com/acme/store");
       expect(p?.aliases).toEqual(["github.com/acme/shop", "github.com/acme/store"]);
+    });
+
+    it("keeps a settings change an admin makes while a rename is being picked up", async () => {
+      const agent = (await store.getAgentByHandle(await join(alice)))!;
+      at(16);
+      repo.alice = shop("admin", { path: "acme/store" });
+      onLookup = async () => void (await new ProjectAdminService({ store }).settings(agent, { membershipMode: "approval" }));
+      expect(await checker.sweep()).toEqual({ kept: 1, revoked: 0, retry: 0 });
+      expect(await store.getProjectByKey("github:101")).toMatchObject({ projectId: "github.com/acme/store", membershipMode: "approval" });
+    });
+
+    it("doesn't bring back a project the operator removed during a check", async () => {
+      await join(alice);
+      at(16);
+      onLookup = async () => void (await store.removeProject("github:101"));
+      expect(await checker.sweep()).toEqual({ kept: 0, revoked: 1, retry: 0 });
+      expect(await store.getProjectByKey("github:101")).toBeUndefined();
+      expect(await store.getMembership(alice.id, "github:101")).toBeUndefined();
     });
   });
 }

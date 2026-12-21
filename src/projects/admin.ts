@@ -82,9 +82,9 @@ export class ProjectAdminService {
       if (p.isPublic && wanted.minAccess === "read") {
         throw new ProjectAdminError("INVALID_SETTING", `${p.projectId} is public: everyone can read it, so joining always needs write access or an invite`);
       }
-      const next = { ...p, ...wanted };
+      const next = await this.d.store.updateProjectSettings(p.key, wanted);
+      if (!next) throw new Error(`project ${agent.projectKey} is missing`);
       if (next.membershipMode !== p.membershipMode || next.minAccess !== p.minAccess) {
-        await this.d.store.upsertProject(next);
         const at = this.now();
         for (const [k, v] of Object.entries(wanted)) {
           await this.audit(agent, `set_${k === "membershipMode" ? "membership_mode" : "min_access"}`, String(v), at);

@@ -95,7 +95,13 @@ export class AccessChecker {
     // Gone, hidden, or the path now belongs to a different repo.
     if (!repo || repo.externalId !== project.externalId) return this.revoke(m, project, "no repo access");
 
-    const updated = await this.refreshProject(project, instance, repo);
+    // Follows renames and visibility changes the code host reports.
+    const updated = await store.updateProjectRepo(project.key, `${instance.canonicalBase}/${repo.path}`, repo.isPublic);
+    if (!updated) {
+      // The operator removed the project meanwhile.
+      await store.deleteMembership(m.userId, m.projectKey);
+      return "revoked";
+    }
     const login = await this.deps.loginOf(m.userId);
     const invited = login ? await isInvited(store, project.key, instance.id, { id: m.userId, login }, this.deps.usernamesOn) : false;
     const decision = decideJoin({ access: repo.access, project: updated, invited, existing: m });
@@ -106,20 +112,6 @@ export class AccessChecker {
       checkedAt: this.now(),
     });
     return "kept";
-  }
-
-  /** Follows renames and visibility changes the code host reports. */
-  private async refreshProject(project: Project, instance: ProviderInstance, repo: RepoInfo): Promise<Project> {
-    const projectId = `${instance.canonicalBase}/${repo.path}`;
-    if (projectId === project.projectId && repo.isPublic === project.isPublic) return project;
-    const next: Project = {
-      ...project,
-      projectId,
-      isPublic: repo.isPublic,
-      aliases: project.aliases.includes(projectId) ? project.aliases : [...project.aliases, projectId],
-    };
-    await this.deps.store.upsertProject(next);
-    return next;
   }
 
   private async retryLater(m: Membership): Promise<CheckOutcome> {

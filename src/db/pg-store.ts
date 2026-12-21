@@ -160,7 +160,7 @@ export class PgStore implements Store, AuthStore {
   }
 
   async getProjectByAlias(projectId: string): Promise<Project | undefined> {
-    const r = await this.one("SELECT * FROM projects WHERE aliases @> ARRAY[$1]::text[] LIMIT 1", [projectId]);
+    const r = await this.one("SELECT * FROM projects WHERE aliases @> ARRAY[$1]::text[] ORDER BY (project_id = $1) DESC, created_at DESC LIMIT 1", [projectId]);
     return r && projectFromRow(r);
   }
 
@@ -177,6 +177,29 @@ export class PgStore implements Store, AuthStore {
          is_public = EXCLUDED.is_public, membership_mode = EXCLUDED.membership_mode, min_access = EXCLUDED.min_access`,
       [p.key, p.projectId, p.instanceId, p.externalId, p.aliases, p.isPublic, p.membershipMode, p.minAccess, p.createdAt],
     );
+  }
+
+  async updateProjectRepo(key: string, projectId: string, isPublic: boolean): Promise<Project | undefined> {
+    return this.tx(async (c) => {
+      const { rows } = await c.query(
+        `UPDATE projects SET project_id = $2, is_public = $3,
+           aliases = CASE WHEN aliases @> ARRAY[$2]::text[] THEN aliases ELSE array_append(aliases, $2::text) END
+         WHERE key = $1 RETURNING *`,
+        [key, projectId, isPublic],
+      );
+      if (!rows[0]) return undefined;
+      await c.query("UPDATE projects SET aliases = array_remove(aliases, $2::text) WHERE key <> $1 AND aliases @> ARRAY[$2]::text[]", [key, projectId]);
+      return projectFromRow(rows[0]);
+    });
+  }
+
+  async updateProjectSettings(key: string, change: Partial<Pick<Project, "membershipMode" | "minAccess">>): Promise<Project | undefined> {
+    const r = await this.one("UPDATE projects SET membership_mode = COALESCE($2, membership_mode), min_access = COALESCE($3, min_access) WHERE key = $1 RETURNING *", [
+      key,
+      change.membershipMode ?? null,
+      change.minAccess ?? null,
+    ]);
+    return r && projectFromRow(r);
   }
 
   async getMembership(userId: string, projectKey: string): Promise<Membership | undefined> {
