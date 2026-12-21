@@ -821,7 +821,10 @@ export class Workers {
           diff = diffOf([review.base, review.head]);
         }
         if (Buffer.byteLength(diff) > REVIEW_MAX_BYTES) diff = `${diff.slice(0, REVIEW_MAX_BYTES)}\n\n[Agent Hub: the diff is longer than 2 MB and was cut here. Read the changed files in the worktree for the rest.]\n`;
-        writeFileSync(join(dir, REVIEW_FILE), diff || "[Agent Hub: this change has no differences in its files.]\n", { mode: 0o600 });
+        // The change may have a file, a folder or a link of that name itself: gone first, and then only a new file is
+        // written, so a link in it can't send the diff to a file elsewhere on the machine.
+        rmSync(join(dir, REVIEW_FILE), { recursive: true, force: true });
+        writeFileSync(join(dir, REVIEW_FILE), diff || "[Agent Hub: this change has no differences in its files.]\n", { mode: 0o600, flag: "wx" });
       } catch (err) {
         undo();
         return fail(`couldn't write the change's diff: ${(err as Error).message.split("\n")[0]}`);
@@ -1166,9 +1169,9 @@ export class Workers {
   private cleanup(root: string, dir: string, branch: string, startPoint = "HEAD"): void {
     try {
       if (!existsSync(dir)) return;
-      // A review's diff is the launcher's, not the worker's.
+      // A review's diff is the launcher's, not the worker's; so is taking away what the change had by its name.
       rmSync(join(dir, REVIEW_FILE), { force: true });
-      const dirty = git(dir, ["status", "--porcelain"]).trim() !== "";
+      const dirty = git(dir, ["status", "--porcelain", "--", ".", `:(exclude)${REVIEW_FILE}`]).trim() !== "";
       const ahead = Number(git(root, ["rev-list", "--count", `${startPoint}..${branch}`]).trim()) > 0;
       if (dirty || ahead) {
         this.d.print?.(`Kept the worktree ${dir} (branch ${branch}): it has ${dirty ? "uncommitted changes" : "commits"}.`);

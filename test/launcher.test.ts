@@ -2596,6 +2596,63 @@ describe("leftover workers", () => {
   });
 });
 
+describe("review workers", { timeout: 30_000 }, () => {
+  /** A checkout whose origin has a pull request, #7, with the tree `make` writes, and a launcher's workers for it. */
+  const setup = (make: (dir: string) => void, over: Partial<ConstructorParameters<typeof Workers>[0]> = {}) => {
+    const userHome = realpathSync(mkdtempSync(join(tmpdir(), "review-home-")));
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: userHome, AGENTHUB_HOME: join(userHome, ".config", "agenthub") };
+    const git = (dir: string, ...a: string[]) => execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { stdio: "pipe" }).toString().trim();
+    const origin = join(userHome, "origin");
+    mkdirSync(origin);
+    git(origin, "init", "-q", "-b", "main");
+    git(origin, "commit", "-q", "--allow-empty", "-m", "init");
+    const base = git(origin, "rev-parse", "HEAD");
+    const root = join(userHome, "shop");
+    execFileSync("git", ["clone", "-q", origin, root], { stdio: "pipe" });
+    git(origin, "checkout", "-q", "-b", "pr");
+    make(origin);
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "change");
+    const head = git(origin, "rev-parse", "HEAD");
+    git(origin, "update-ref", "refs/pull/7/head", head);
+    git(origin, "checkout", "-q", "main");
+    const reports: Array<{ workerId: string; state: string; reply?: string; error?: string }> = [];
+    const argsSeen: Array<Record<string, unknown>> = [];
+    // Answers with the diff it was given, and exits.
+    const reader = { bin: process.execPath, input: "once" as const, args: (o: Record<string, unknown>) => (argsSeen.push(o), ["-e", `process.stdin.resume().on("end", () => console.log(JSON.stringify(require("node:fs").readFileSync("AGENTHUB_REVIEW.diff", "utf8"))))`]), read: (line: string) => ({ reply: JSON.parse(line) as string }) };
+    const workers = new Workers({ hub: "http://hub.test", workerToken: async () => ({ token: "ahw_x" }), defs: { reader }, policy: launchPolicy({}, env), env, platform: "linux", report: async (r) => void reports.push(r), checkoutFor: () => ({ root, remote: origin }), ...over });
+    const review = async (extra: Partial<Parameters<typeof workers.start>[0]> = {}) => {
+      await workers.start({ worker_id: "wk_r", agent_name: "w-0000000r", project_id: "github.com/acme/shop", harness: "reader", level: "read", task: "review", review: { base, head, pr: 7 }, ...extra });
+      for (let i = 0; i < 100 && !reports.some((r) => r.state === "stopped" || r.state === "failed"); i++) await new Promise((r) => setTimeout(r, 50));
+      return reports.at(-1)!;
+    };
+    return { userHome, root, git, reports, argsSeen, review, worktree: join(env.AGENTHUB_HOME!, "worktrees", "github.com_acme_shop", "w-0000000r") };
+  };
+
+  it("never write the diff through a link the change put in its place", async () => {
+    // From the worktree, five folders up is the person's home.
+    const t = setup((dir) => {
+      symlinkSync("../../../../../.zshrc", join(dir, "AGENTHUB_REVIEW.diff"));
+      writeFileSync(join(dir, "cart.ts"), "export const cart = 1;\n");
+    });
+    writeFileSync(join(t.userHome, ".zshrc"), "# mine\n");
+    const end = await t.review();
+    expect(readFileSync(join(t.userHome, ".zshrc"), "utf8")).toBe("# mine\n");
+    expect(end).toMatchObject({ state: "stopped", reply: expect.stringContaining("+export const cart = 1;") });
+    // The file the change brought isn't the worker's doing, so the worktree is still tidied.
+    expect(existsSync(t.worktree)).toBe(false);
+  });
+
+  it("still get the diff when the change has a folder by its name", async () => {
+    const t = setup((dir) => {
+      mkdirSync(join(dir, "AGENTHUB_REVIEW.diff"));
+      writeFileSync(join(dir, "AGENTHUB_REVIEW.diff", "x"), "in the way\n");
+    });
+    expect(await t.review()).toMatchObject({ state: "stopped", reply: expect.stringContaining("+in the way") });
+    expect(existsSync(t.worktree)).toBe(false);
+  });
+});
+
 describe("folder workers", { timeout: 30_000 }, () => {
   /** A harness like Claude Code's stream mode that writes down what it was given: its folder, hub, token and prompt. */
   const SCRIPT = `import { createInterface } from "node:readline";
