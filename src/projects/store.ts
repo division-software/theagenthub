@@ -505,7 +505,8 @@ export interface Store {
   expireMessages(now: Date): Promise<Message[]>;
   /**
    * An agent left: its open direct messages go to its person instead (as if sent to `@owner`), and requests it had
-   * claimed go back to the pool, so nothing waits on an agent that's gone. Returns how many messages changed.
+   * claimed go back to the pool, so nothing waits on an agent that's gone. They're new to whoever gets them now, in the
+   * order they were sent. Returns how many messages changed.
    */
   handOverMessages(projectKey: string, agentId: string, owner: string): Promise<number>;
   /**
@@ -970,7 +971,9 @@ export class MemoryStore implements Store {
     const m = this.messages.get(id);
     if (!m || !matchesCondition(m, cond)) return undefined;
     const next = applyPatch(m, patch);
+    if (patch.reoffer) next.seq = ++this.seq;
     this.messages.set(id, next);
+    if (patch.reoffer) this.onChange?.(next.projectKey);
     return { ...next };
   }
   async listInbox(projectKey: string, q: InboxQuery) {
@@ -993,20 +996,21 @@ export class MemoryStore implements Store {
       .map(({ fromAgentId, toKind, toValue, claimedBy, type, status, createdAt }) => ({ fromAgentId, toKind, toValue, claimedBy, type, status, createdAt }));
   }
   async listThread(threadId: string) {
-    return [...this.messages.values()].filter((m) => m.threadId === threadId).sort((a, b) => a.seq - b.seq);
+    return [...this.messages.values()].filter((m) => m.threadId === threadId).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.seq - b.seq);
   }
   async handOverMessages(projectKey: string, agentId: string, owner: string) {
     let n = 0;
-    for (const [id, m] of this.messages) {
+    for (const [id, m] of [...this.messages].sort(([, x], [, y]) => x.seq - y.seq)) {
       if (m.projectKey !== projectKey || !OPEN_STATUSES.includes(m.status)) continue;
       const direct = m.toKind === "agent" && m.toValue === agentId;
       const held = m.status === "claimed" && m.claimedBy === agentId;
       if (!direct && !held) continue;
-      const next: Message = { ...m, ...(direct ? { toKind: "user" as const, toValue: owner, to: `@${owner}` } : {}) };
+      const next: Message = { ...m, seq: ++this.seq, ...(direct ? { toKind: "user" as const, toValue: owner, to: `@${owner}` } : {}) };
       if (held) Object.assign(next, { status: "pending", claimedBy: undefined, claimedByUserId: undefined, claimExpiresAt: undefined });
       this.messages.set(id, next);
       n++;
     }
+    if (n) this.onChange?.(projectKey);
     return n;
   }
   async expireMessages(now: Date) {

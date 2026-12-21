@@ -731,7 +731,14 @@ export class PgStore implements Store, AuthStore {
   /** A single conditional UPDATE, so two agents racing for one claim can't both win. */
   async handOverMessages(projectKey: string, agentId: string, owner: string): Promise<number> {
     const r = await this.pool.query(
-      `UPDATE messages SET
+      `WITH mine AS (
+         SELECT id FROM messages
+         WHERE project_key = $1 AND status IN ('pending', 'claimed')
+           AND ((to_kind = 'agent' AND to_value = $2) OR (status = 'claimed' AND claimed_by = $2))
+         ORDER BY seq FOR UPDATE
+       ), renumbered AS (SELECT id, nextval('hub_seq') AS seq FROM mine)
+       UPDATE messages m SET
+         seq = r.seq,
          to_kind = CASE WHEN to_kind = 'agent' AND to_value = $2 THEN 'user' ELSE to_kind END,
          to_value = CASE WHEN to_kind = 'agent' AND to_value = $2 THEN $3 ELSE to_value END,
          to_addr = CASE WHEN to_kind = 'agent' AND to_value = $2 THEN '@' || $3 ELSE to_addr END,
@@ -739,8 +746,7 @@ export class PgStore implements Store, AuthStore {
          claimed_by_user_id = CASE WHEN status = 'claimed' AND claimed_by = $2 THEN NULL ELSE claimed_by_user_id END,
          claim_expires_at = CASE WHEN status = 'claimed' AND claimed_by = $2 THEN NULL ELSE claim_expires_at END,
          claimed_by = CASE WHEN status = 'claimed' AND claimed_by = $2 THEN NULL ELSE claimed_by END
-       WHERE project_key = $1 AND status IN ('pending', 'claimed')
-         AND ((to_kind = 'agent' AND to_value = $2) OR (status = 'claimed' AND claimed_by = $2))`,
+       FROM renumbered r WHERE m.id = r.id`,
       [projectKey, agentId, owner],
     );
     return r.rowCount ?? 0;
@@ -760,6 +766,7 @@ export class PgStore implements Store, AuthStore {
     if (patch.declinedBy) set("declined_by", patch.declinedBy);
     if (patch.result !== undefined) set("result", this.sealText(patch.result));
     if (patch.closedAt) set("closed_at", patch.closedAt);
+    if (patch.reoffer) sets.push("seq = nextval('hub_seq')");
     if (!sets.length) return this.getMessage(id);
     const where = ["id = $1", "status = ANY($2)"];
     if (cond.claimedBy !== undefined) {
@@ -816,7 +823,7 @@ export class PgStore implements Store, AuthStore {
   }
 
   async listThread(threadId: string): Promise<Message[]> {
-    const { rows } = await this.pool.query("SELECT * FROM messages WHERE thread_id = $1 ORDER BY seq LIMIT 200", [threadId]);
+    const { rows } = await this.pool.query("SELECT * FROM messages WHERE thread_id = $1 ORDER BY created_at, seq LIMIT 200", [threadId]);
     return rows.map((r) => this.messageRow(r));
   }
 

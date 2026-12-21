@@ -655,7 +655,7 @@ if (url) {
   contract("postgres", async () => {
     pool = new pg.Pool({ connectionString: url });
     await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-    expect(await migrate(pool)).toEqual(["001_init.sql", "002_messaging.sql", "003_access_checks.sql", "004_bots.sql", "005_change_notify.sql", "006_last_active.sql", "007_machines.sql", "008_workers.sql", "009_directives.sql", "010_approvals.sql", "011_feedback.sql", "012_auto_start.sql", "013_worker_activity.sql", "014_admin_remove.sql", "015_project_notes.sql", "016_triggers.sql", "017_worker_trigger.sql", "018_feedback_dashboard.sql", "019_folder_sessions.sql", "020_launcher_exchange_blocks.sql", "021_worker_events.sql", "022_worker_events_notify.sql", "023_session_epoch.sql", "024_approval_withdrawn.sql"]);
+    expect(await migrate(pool)).toEqual(["001_init.sql", "002_messaging.sql", "003_access_checks.sql", "004_bots.sql", "005_change_notify.sql", "006_last_active.sql", "007_machines.sql", "008_workers.sql", "009_directives.sql", "010_approvals.sql", "011_feedback.sql", "012_auto_start.sql", "013_worker_activity.sql", "014_admin_remove.sql", "015_project_notes.sql", "016_triggers.sql", "017_worker_trigger.sql", "018_feedback_dashboard.sql", "019_folder_sessions.sql", "020_launcher_exchange_blocks.sql", "021_worker_events.sql", "022_worker_events_notify.sql", "023_session_epoch.sql", "024_approval_withdrawn.sql", "031_reoffer_notify.sql"]);
     expect(await migrate(pool)).toEqual([]); // idempotent
     return new PgStore(pool, new Sealer(KEY));
   });

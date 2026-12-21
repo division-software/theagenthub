@@ -600,6 +600,17 @@ describe.skipIf(!dbUrl)("postgres change feed", () => {
     await pgStore.addEvent({ projectKey: "github:stream-e2e", kind: "agent_joined", agentId: "alice/shop/main", summary: "joined", createdAt: new Date() });
     for (let i = 0; i < 50 && !seen.length; i++) await new Promise((r) => setTimeout(r, 20));
     expect(seen).toEqual(["shop"]);
+    // Handing a message over makes it new to somebody else, so that signals too; closing one doesn't.
+    const at = new Date();
+    const later = new Date(at.getTime() + 3600e3);
+    await pgStore.insertMessage({ id: "msg_feed", projectKey: "github:stream-e2e", fromAgentId: "a/shop/x", fromUserId: "u", to: "b/shop/y", toKind: "agent", toValue: "b/shop/y", type: "fyi", priority: "low", subject: "s", body: "", refs: {}, status: "pending", declinedBy: [], threadId: "t", createdAt: at, expiresAt: later });
+    for (let i = 0; i < 50 && seen.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    await pgStore.handOverMessages("github:stream-e2e", "b/shop/y", "b");
+    for (let i = 0; i < 50 && seen.length < 3; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(seen.length).toBe(3);
+    await pgStore.updateMessage("msg_feed", { statuses: ["pending"] }, { status: "done", closedAt: at });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(seen.length).toBe(3);
     off();
     await pgFeed.close();
     await pool.end();

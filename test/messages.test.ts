@@ -159,6 +159,55 @@ function suite(name: string, makeStore: MakeStore) {
       expect(inbox.messages.map((m) => m.id).sort()).toEqual([fyi.id, reply.id].sort());
     });
 
+    it("tells the project an agent left only once it's gone, and announces what it left behind to who gets it now", async () => {
+      const { alice, bob, carol } = users;
+      const asker = await join(bob, "old", FILLED);
+      const other = await join(bob, "new", FILLED);
+      const a = await join(alice, "main", FILLED);
+      const c = await join(carol, "main", { ...FILLED, capabilities: ["db"] });
+      const c2 = await join(carol, "second", { ...FILLED, capabilities: ["db"] });
+      const first = (await msgs.send(await agent(alice, a), { to: "bob/shop/old", type: "fyi", subject: "First" })).message;
+      const answer = (await msgs.send(await agent(alice, a), { to: "bob/shop/old", type: "question", subject: "Second" })).message;
+      const pooled = (await msgs.send(await agent(alice, a), { to: "cap:db", type: "question", subject: "Pool" })).message;
+      await msgs.claim(await agent(carol, c), pooled.id);
+      // The others have seen something newer meanwhile.
+      await msgs.send(await agent(alice, a), { to: "*", type: "fyi", subject: "Newer" });
+      await msgs.inbox(await agent(bob, other));
+      await msgs.inbox(await agent(carol, c2));
+
+      const addEvent = store.addEvent.bind(store);
+      const atEvent: unknown[] = [];
+      store.addEvent = async (e) => {
+        if (e.kind === "agent_left") atEvent.push(await store.getAgentByHandle(asker), (await store.getMessage(first.id))?.to);
+        return addEvent(e);
+      };
+      await msgs.leave(await agent(bob, asker));
+      store.addEvent = addEvent;
+      expect(atEvent).toEqual([undefined, "@bob"]);
+
+      expect(await msgs.footer(await agent(bob, other))).toMatchObject({ new_messages: 2 });
+      const inbox = (await msgs.inbox(await agent(bob, other))).messages;
+      expect(inbox.map((m) => [m.id, m.new])).toEqual([[first.id, true], [answer.id, true]]); // still in the order they were sent
+
+      await msgs.leave(await agent(carol, c));
+      expect((await msgs.inbox(await agent(carol, c2))).messages).toMatchObject([{ id: pooled.id, new: true, open_request: "unclaimed" }]);
+    });
+
+    it("announces a claimed request again when its claimer declines it, but not one nobody had claimed", async () => {
+      const { alice, bob, carol } = users;
+      const a = await join(alice, "main", FILLED);
+      const b = await join(bob, "main", { ...FILLED, capabilities: ["db"] });
+      const c = await join(carol, "main", { ...FILLED, capabilities: ["db"] });
+      const ask = async (subject: string) => (await msgs.send(await agent(alice, a), { to: "cap:db", type: "question", subject })).message;
+      const claimed = await ask("Claimed");
+      await msgs.claim(await agent(bob, b), claimed.id);
+      const open = await ask("Open");
+      await msgs.inbox(await agent(carol, c));
+      await msgs.decline(await agent(bob, b), claimed.id, "busy");
+      await msgs.decline(await agent(bob, b), open.id, "busy");
+      expect((await msgs.inbox(await agent(carol, c))).messages.map((m) => [m.id, m.new])).toEqual([[open.id, false], [claimed.id, true]]);
+    });
+
     it("keeps a session one agent when it joins again with its handle: no second join, and its old name's messages follow a rename", async () => {
       const { alice, bob } = users;
       const a = await join(alice, "main");

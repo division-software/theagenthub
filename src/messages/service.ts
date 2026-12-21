@@ -291,10 +291,11 @@ export class MessagingService {
   }
 
   async leave(agent: Agent): Promise<void> {
-    await this.event(agent, "agent_left", `${agent.agentId} left`);
     await leaveProject(this.store, { id: agent.userId, login: ownerOf(agent) }, agent.handle, this.now());
     // What was waiting for it goes to its person's other agents, so a reply to a session that ended isn't lost.
     await this.store.handOverMessages(agent.projectKey, agent.agentId, ownerOf(agent));
+    // Announced last: the event wakes the agent's own streams, which end once they find it gone.
+    await this.event(agent, "agent_left", `${agent.agentId} left`);
   }
 
   async updateCard(agent: Agent, fields: Card): Promise<Agent> {
@@ -1078,7 +1079,7 @@ export class MessagingService {
       cond,
       final
         ? { status: "declined", declinedBy, closedAt: now, claimExpiresAt: null }
-        : { status: "pending", declinedBy, claimedBy: null, claimedByUserId: null, claimExpiresAt: null },
+        : { status: "pending", declinedBy, claimedBy: null, claimedByUserId: null, claimExpiresAt: null, ...(mine ? { reoffer: true } : {}) },
     );
     if (!next) throw new MessagingError("ALREADY_CLAIMED", "the message changed while declining; check it again");
     if (final) await this.replyTo(next, agent, `Declined: ${m.subject}`, `${agent.agentId} declined: ${reason}`);
