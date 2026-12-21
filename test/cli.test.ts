@@ -689,6 +689,29 @@ describe("agenthub notify against a hub", () => {
 
   });
 
+  it("starts the keepalive last, so it can't take the hook's own shell for the harness", async () => {
+    const home = tmp();
+    const creds = new FileCredentialStore(home);
+    creds.set({ hub: "http://hub.test", accessToken: "t", accessExpiresAt: FAR, refreshToken: "r" });
+    const order: string[] = [];
+    const fetchFn = (async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/providers") return Response.json({ providers: [{ canonicalBase: "github.com", remoteAliases: [] }] });
+      // Setting the branch on the card takes the hub a while, and so does the check for a newer version.
+      if (path === "/api/card" || path === "/latest") await new Promise((r) => setTimeout(r, 50));
+      order.push(path);
+      return path === "/latest" ? new Response("v0.0.1") : Response.json({ agent_id: "a/x", messages: [], events: [], card: { branch: "old" } });
+    }) as typeof fetch;
+    await notify(
+      { format: "text", event: "session-start", payload: { session_id: "S" } },
+      { store: creds, env: { AGENTHUB_HOME: home, AGENTHUB_URL: "http://hub.test" }, fetch: fetchFn, version: "0.1.0", remotes: () => ({ origin: "git@github.com:acme/shop.git" }), repoRoot: () => undefined, branch: () => "new", parents: () => [1234], startKeepalive: () => order.push("keepalive") },
+    );
+    expect(order).toContain("/api/card");
+    expect(order).toContain("/latest");
+    expect(order.at(-1)).toBe("keepalive");
+    expect(order.filter((o) => o === "keepalive")).toHaveLength(1);
+  });
+
   it("keeps beating while an events stream is open, and takes the agent offline when the harness exits after it closes", async () => {
     const home = tmp();
     const env = { AGENTHUB_HOME: home };

@@ -117,15 +117,20 @@ export async function notify(opts: NotifyOptions, deps: NotifyDeps): Promise<str
 /** Like `notify`, with the stderr and exit code that a Stop hook in Kimi Code needs. Never throws. */
 export async function notifyHook(opts: NotifyOptions, deps: NotifyDeps): Promise<HookOutput> {
   if (opts.format === "claude-code" && inSubagent(opts.payload)) return { stdout: "" };
+  // Started last: it takes the first parent still running for the harness, and until this process is done that could be
+  // the hook's own shell, whose exit would then take the agent offline.
+  let keepalive: (() => void) | undefined;
   try {
     const event = opts.event ?? HOOK_EVENTS[String(opts.payload?.hook_event_name ?? "")] ?? "post-tool";
     const update = deps.version ? versionLine(event, deps.version, deps) : Promise.resolve("");
-    const [text, notice] = await Promise.all([run(opts, event, deps).catch(() => ""), update.catch(() => "")]);
+    const [text, notice] = await Promise.all([run(opts, event, deps, (start) => (keepalive = start)).catch(() => ""), update.catch(() => "")]);
     if (typeof text === "object") return text;
     const problem = event === "session-start" ? settingsProblem(deps.env) : undefined;
     return { stdout: render(opts.format, event, [text, problem && `Agent Hub: tell the user: ${problem}`, notice].filter(Boolean).join("\n")) };
   } catch {
     return { stdout: "" };
+  } finally {
+    keepalive?.();
   }
 }
 
@@ -194,7 +199,7 @@ export function payloadCwd(payload: Record<string, unknown> | undefined): string
 }
 
 /** Text for the notice, or output that goes out as it is. */
-async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): Promise<string | HookOutput> {
+async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps, atEnd: (start: () => void) => void): Promise<string | HookOutput> {
   const env = deps.env ?? process.env;
   const now = deps.now ?? Date.now;
   const startedAt = deps.startedAt ?? now();
@@ -290,12 +295,15 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): P
   // The agent is on the hub: keep it online for as long as this session runs. Only for a named
   // agent, since without a name the hub would pick the user's latest one, maybe another session's.
   const keepOnline = () => {
-    if (!agentName || !deps.startKeepalive) return;
-    try {
-      deps.startKeepalive({ key: throttleKey, hub, who, ancestors: (deps.parents ?? parentChain)() });
-    } catch {
-      /* stay quiet */
-    }
+    const start = deps.startKeepalive;
+    if (!agentName || !start) return;
+    atEnd(() => {
+      try {
+        start({ key: throttleKey, hub, who, ancestors: (deps.parents ?? parentChain)() });
+      } catch {
+        /* stay quiet */
+      }
+    });
   };
 
   if (event === "stop" || event === "session-end") {
