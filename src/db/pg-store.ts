@@ -96,6 +96,9 @@ export class PgStore implements Store, AuthStore {
   /** Runs `fn` in one transaction: all of it happens, or none of it. */
   private async tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
     const c = await this.pool.connect();
+    // A connection that drops rejects the query it's running; its error event alone would end the process.
+    const dropped = () => undefined;
+    c.on("error", dropped);
     try {
       await c.query("BEGIN");
       const out = await fn(c);
@@ -105,6 +108,7 @@ export class PgStore implements Store, AuthStore {
       await c.query("ROLLBACK").catch(() => undefined);
       throw err;
     } finally {
+      c.off("error", dropped);
       c.release();
     }
   }
