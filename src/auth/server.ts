@@ -356,7 +356,12 @@ export class AuthServer {
     if (!redirectMatches(client.redirectUris, redirectUri)) return html(res, 400, messagePage("Bad redirect", "The app's redirect address is not registered."));
 
     const state = p.get("state") ?? undefined;
-    const fail = (error: string, description: string) => redirect(res, withParams(redirectUri, { error, error_description: description, state }));
+    // Anyone can register an app, so only a redirect to this machine gets the error: to a website, before anyone signed
+    // in, it would make the hub's address lead wherever that app likes (RFC 9700 §4.11.2).
+    const fail = (error: string, description: string) =>
+      isLoopbackRedirect(redirectUri)
+        ? redirect(res, withParams(redirectUri, { error, error_description: description, state }))
+        : html(res, 400, messagePage("Request refused", `The app asked in a way this hub doesn't accept: ${description} (${error}).`));
     if (p.get("response_type") !== "code") return fail("unsupported_response_type", "response_type must be code");
     const challenge = p.get("code_challenge") ?? "";
     if (p.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) {
@@ -640,14 +645,11 @@ export class AuthServer {
 
   private async deviceConsent(res: ServerResponse, p: Extract<LoginTxn["purpose"], { kind: "device-consent" }>, user: HubUser, allow: boolean) {
     const grant = await this.d.auth.getDeviceGrantByUserCode(p.userCode);
-    if (!grant || grant.status !== "pending" || grant.expiresAt <= this.now()) {
-      return html(res, 400, messagePage("Code expired", "Run the command in your terminal again."));
-    }
-    if (!allow) {
-      await this.d.auth.putDeviceGrant({ ...grant, status: "denied" });
-      return html(res, 200, messagePage("Not allowed", "Nothing was connected. You can close this tab."));
-    }
-    await this.d.auth.putDeviceGrant({ ...grant, status: "approved", userId: user.id });
+    // Only a code still waiting takes an answer, so one that arrives at the same moment can't replace another.
+    const answered =
+      grant && grant.expiresAt > this.now() && (await this.d.auth.answerDeviceGrant(grant.deviceCodeHash, allow ? { status: "approved", userId: user.id } : { status: "denied" }));
+    if (!grant || !answered) return html(res, 400, messagePage("Code expired", "Run the command in your terminal again."));
+    if (!allow) return html(res, 200, messagePage("Not allowed", "Nothing was connected. You can close this tab."));
     if (grant.resource === this.launcherResource) {
       return html(res, 200, successPage("Machine connected", `agenthub launcher is signed in as ${user.login}. You can close this tab and return to your terminal.`));
     }
@@ -889,10 +891,13 @@ export class AuthServer {
             await this.revokeReused(presented);
             return oauthError(res, 400, "invalid_grant", "refresh token was already used; sign in again");
           }
-        } else {
-          await this.d.auth.putRefreshToken({ ...presented, rotatedAt: now });
         }
-        return json(res, 200, await this.issue(presented.userId, client.clientId, presented.scope, presented.resource, presented.familyId), noStore);
+        const next = this.newTokens(presented.userId, client.clientId, presented.scope, presented.resource, presented.familyId);
+        // Revoked since it was read above: a sign-in the person ended must not come back.
+        if (!(await this.d.auth.renewTokens(presented.tokenHash, now, next.access, next.refresh))) {
+          return oauthError(res, 400, "invalid_grant", "refresh token is invalid");
+        }
+        return json(res, 200, next.answer, noStore);
       }
 
       case "urn:ietf:params:oauth:grant-type:device_code": {
@@ -903,12 +908,13 @@ export class AuthServer {
         if (grant.status === "used") return oauthError(res, 400, "invalid_grant", "device code already used");
         if (grant.status === "pending") {
           const tooSoon = grant.lastPolledAt && now.getTime() - grant.lastPolledAt.getTime() < grant.intervalSec * 1000;
-          await this.d.auth.putDeviceGrant({ ...grant, lastPolledAt: now, ...(tooSoon ? { intervalSec: grant.intervalSec + 5 } : {}) });
+          await this.d.auth.pollDeviceGrant(grant.deviceCodeHash, now, tooSoon ? grant.intervalSec + 5 : grant.intervalSec);
           this.waiting.add(res);
           return oauthError(res, 400, tooSoon ? "slow_down" : "authorization_pending", "waiting for the user to sign in");
         }
-        await this.d.auth.putDeviceGrant({ ...grant, status: "used" });
-        return json(res, 200, await this.issue(grant.userId!, client.clientId, grant.scope, grant.resource, randomToken("fam_", 12)), noStore);
+        const used = await this.d.auth.useDeviceGrant(grant.deviceCodeHash);
+        if (!used) return oauthError(res, 400, "invalid_grant", "device code already used");
+        return json(res, 200, await this.issue(used.userId!, client.clientId, grant.scope, grant.resource, randomToken("fam_", 12)), noStore);
       }
 
       case TOKEN_EXCHANGE_GRANT:
@@ -982,8 +988,12 @@ export class AuthServer {
       const decoded = Buffer.from(basic, "base64").toString("utf8");
       const i = decoded.indexOf(":");
       if (i > 0) {
-        id = decodeURIComponent(decoded.slice(0, i));
-        secret = decodeURIComponent(decoded.slice(i + 1));
+        try {
+          id = decodeURIComponent(decoded.slice(0, i));
+          secret = decodeURIComponent(decoded.slice(i + 1));
+        } catch {
+          return oauthError(res, 401, "invalid_client", "the client ID and secret in the Authorization header must be URL-encoded");
+        }
       }
     }
     const resource = form.get("resource");
@@ -1019,29 +1029,23 @@ export class AuthServer {
   }
 
   private async issue(userId: string, clientId: string, scope: string, resource: string, familyId: string) {
+    const t = this.newTokens(userId, clientId, scope, resource, familyId);
+    await this.d.auth.putAccessToken(t.access);
+    await this.d.auth.putRefreshToken(t.refresh);
+    return t.answer;
+  }
+
+  /** An access and a refresh token, not stored yet, and the token endpoint's answer that carries them. */
+  private newTokens(userId: string, clientId: string, scope: string, resource: string, familyId: string) {
     const now = this.now().getTime();
     const access = randomToken("aha_", 32);
     const refresh = randomToken("ahr_", 32);
-    await this.d.auth.putAccessToken({
-      tokenHash: sha256(access),
-      userId,
-      clientId,
-      scope,
-      resource,
-      familyId,
-      expiresAt: new Date(now + ACCESS_TTL_S * 1000),
-    });
-    await this.d.auth.putRefreshToken({
-      tokenHash: sha256(refresh),
-      userId,
-      clientId,
-      scope,
-      resource,
-      familyId,
-      expiresAt: new Date(now + REFRESH_TTL_S * 1000),
-      revoked: false,
-    });
-    return { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_S, refresh_token: refresh, scope };
+    const both = { userId, clientId, scope, resource, familyId };
+    return {
+      access: { ...both, tokenHash: sha256(access), expiresAt: new Date(now + ACCESS_TTL_S * 1000) },
+      refresh: { ...both, tokenHash: sha256(refresh), expiresAt: new Date(now + REFRESH_TTL_S * 1000), revoked: false },
+      answer: { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_S, refresh_token: refresh, scope },
+    };
   }
 
   // ------------------------------------------------------------ helpers

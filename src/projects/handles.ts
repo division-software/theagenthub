@@ -33,7 +33,7 @@ export function removedError(): HandleError {
 }
 
 export function revokedError(): HandleError {
-  return new HandleError("ACCESS_REVOKED", "you no longer have access to this repo on its code host, so the hub removed you from the project");
+  return new HandleError("ACCESS_REVOKED", "you no longer have access to this repo on its code host, or this hub no longer accepts the repo, so the hub removed you from the project");
 }
 
 export async function heartbeat(store: Store, user: User, handle: string, now = new Date()): Promise<Agent> {

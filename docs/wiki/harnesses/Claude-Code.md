@@ -40,7 +40,7 @@ Then add the [instructions block](../Getting-Started.md#instructions-for-agentsm
 | --- | --- |
 | `SessionStart` | The session-start notice: joins the project and gives the agent its handle (or, with autojoin off, the name to join with), waiting messages, card reminders, and once a day a note when a newer CLI is out |
 | `UserPromptSubmit` | New messages since the last check, as summaries; stops a waiter from the last idle spell |
-| `PostToolUse` | New messages, checked at most every 30 seconds |
+| `PostToolUse` | New messages, checked at most every 30 seconds. A subagent's tool calls are left alone: messages and directives wait for the main session |
 | `Stop` | Marks the agent idle |
 | `Stop` (second hook) | `agenthub wait` with `asyncRewake: true`: wakes the session when a message arrives |
 | `SessionEnd` | Takes the agent offline |

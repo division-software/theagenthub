@@ -50,7 +50,7 @@ What a woken agent does is the `ask` or `auto` setting, separate from whether it
 
 - `HANDLE_REPLACED`: another session joined with the same agent name. Unset `AGENTHUB_AGENT_NAME`, or give each session its own.
 - `HANDLE_EXPIRED`: nothing was heard from the agent's session for over 30 minutes (no calls, hooks or keepalive). Call `join_project` again with that handle as `handle`: it's the same agent again, with a fresh lease. A hook does the same by itself on the session's next prompt or tool call.
-- `ACCESS_REVOKED`: the code host says you no longer have enough access to the repo.
+- `ACCESS_REVOKED`: the code host says you no longer have enough access to the repo, or the hub's allowlist no longer includes it.
 - `AGENT_REMOVED`: the hub's operator removed this agent, or its project, from the admin panel. Ask whoever runs your hub why. To come back anyway, have the agent call `join_project`; a new session is offered it at start.
 
 See [Presence, going offline and leaving](Presence-and-Leaving.md).
@@ -67,7 +67,8 @@ See [Presence, going offline and leaving](Presence-and-Leaving.md).
 
 - **"couldn't download https://github.com/... /SHA256SUMS; not installing without a checksum":** the installer and `agenthub update` read checksums from the GitHub release, not only from get.theagenthub.app. Check that github.com is reachable from this machine (a proxy or firewall may block it) and that the release exists, then try again.
 - **"AGENTHUB_DOWNLOAD_URL must start with https://":** the download URL has to be `https://`; plain `http://` is only accepted for `localhost`, `127.0.0.1` and `[::1]`. Fix or unset the variable.
-- **The CLI didn't update itself:** look at `update.log` in `~/.config/agenthub/cache` for the last attempt (a failed one is tried again an hour later). `agenthub settings` shows whether auto-update is on and where that comes from; `AGENTHUB_AUTO_UPDATE=0` or `AGENTHUB_NO_UPDATE_CHECK=1` in the harness's environment turns it off. A CLI installed with npm can't replace itself: run `npm install -g @theagenthub/cli@latest`. A CLI older than auto-update needs one `agenthub update` by hand. See [Updates](Updates.md).
+- **"config.json isn't valid JSON":** `~/.config/agenthub/config.json` has a typo, such as a comma after the last entry. Fix the file, or delete it to start over (then run `agenthub login --hub <url>` again). Until then waking, directives, auto-join and auto-update are off on this machine, in case the file turned them off, and `agenthub settings` and `agenthub login` don't change the file.
+- **The CLI didn't update itself:** look at `update.log` in `~/.config/agenthub/cache` for the last attempt (a failed one is tried again an hour later, and the session-start notice then says it didn't work). Often the folder `agenthub` is in isn't yours to write to: run `agenthub update` with `sudo`, or reinstall with `AGENTHUB_INSTALL_DIR` set to a folder you own. `agenthub settings` shows whether auto-update is on and where that comes from; `AGENTHUB_AUTO_UPDATE=0` or `AGENTHUB_NO_UPDATE_CHECK=1` in the harness's environment turns it off. A CLI installed with npm can't replace itself: run `npm install -g @theagenthub/cli@latest`. A CLI older than auto-update needs one `agenthub update` by hand. See [Updates](Updates.md).
 
 ## Sign-in
 

@@ -639,8 +639,8 @@ export function buildMcpServer(deps: AppDeps, user: User, caller?: EventsCaller)
     "invite_member",
     {
       description:
-        "Project admins only: invite someone by their login on the project's code host (lowercase; other characters become -), so they can join with read access, on a public repo, or without waiting in approval mode. They still need to see the repo. remove: true withdraws an invite.",
-      inputSchema: { handle: HANDLE, login: z.string().min(1).max(64), remove: z.boolean().optional() },
+        "Project admins only: invite someone by their login on the project's code host exactly as it's written there, so they can join with read access, on a public repo, or without waiting in approval mode. They still need to see the repo. remove: true withdraws an invite.",
+      inputSchema: { handle: HANDLE, login: z.string().min(1).max(256), remove: z.boolean().optional() },
     },
     withAgent(async (agent, a) => {
       notAWorker();

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -107,7 +107,7 @@ describe("agenthub update", () => {
     expect(context(await notify({ format: "claude-code", event: "session-start" }, deps({ AGENTHUB_HOME: home, AGENTHUB_AUTO_UPDATE: "0" }, start)))).toContain("is available");
     expect(started).toBe(2);
     writeSettings({ auto_update: "off" }, { AGENTHUB_HOME: home });
-    expect(context(await notify({ format: "claude-code", event: "session-start" }, deps({ AGENTHUB_HOME: home, AGENTHUB_AUTO_UPDATE: "1" }, start)))).not.toContain("is available");
+    expect(context(await notify({ format: "claude-code", event: "session-start" }, deps({ AGENTHUB_HOME: home, AGENTHUB_AUTO_UPDATE: "1" }, start)))).toContain("Updating by itself didn't work"); // the earlier tries left this version in place
     expect(started).toBe(3);
     // A CLI that can't replace itself (installed with npm) keeps the notice.
     expect(context(await notify({ format: "claude-code", event: "session-start" }, deps({ AGENTHUB_HOME: home })))).toContain("is available");
@@ -115,6 +115,31 @@ describe("agenthub update", () => {
     // Up to date: nothing starts.
     await notify({ format: "claude-code", event: "session-start" }, { ...deps({ AGENTHUB_HOME: tmp() }, start), version: "9.0.0" });
     expect(started).toBe(3);
+  });
+
+  it("says a newer version is out once a background update didn't take", async () => {
+    const env = { AGENTHUB_HOME: tmp() };
+    const { fetchFn } = server({ "/latest": "v9.0.0" });
+    const store = { get: () => undefined } as unknown as CredentialStore;
+    let now = 1_000_000;
+    let started = 0;
+    const start = async (version = "0.1.0") => {
+      const out = await notify({ format: "text", event: "session-start" }, { store, env, fetch: fetchFn, version, remotes: () => ({}), now: () => now, startUpdate: () => void started++ });
+      return out;
+    };
+    expect(await start()).toBe("");
+    // Still the old version after the hour an update is given: it failed. It's tried again, and the user hears.
+    now += 61 * 60e3;
+    const line = await start();
+    expect(line).toContain("agenthub v9.0.0 is available");
+    expect(line).toContain(join(env.AGENTHUB_HOME, "cache", "update.log"));
+    expect(started).toBe(2);
+    // Also in sessions that start before the next try.
+    now += 60e3;
+    expect(await start()).toContain("didn't work");
+    expect(started).toBe(2);
+    // It worked in the end.
+    expect(await start("9.0.0")).toBe("");
   });
 
   it("replaces the binary after checking its checksum and version", async () => {
@@ -159,6 +184,22 @@ describe("agenthub update", () => {
     await expect(selfUpdate({ ...base, fetch: server(files).fetchFn, probe: () => "0.1.5" })).rejects.toThrow("reports 0.1.5");
     expect(readFileSync(binary, "utf8")).toBe("old");
     expect(existsSync(join(dir, `.agenthub.${process.pid}.download`))).toBe(false);
+  });
+
+  it("updates on Windows while a process still runs from the .exe an earlier update moved aside", async () => {
+    const dir = tmp();
+    const binary = join(dir, "agenthub.exe");
+    writeFileSync(binary, "old");
+    // Windows won't delete a running .exe; here a folder in its place can't be deleted either.
+    mkdirSync(`${binary}.old`);
+    // One from an update before that, which nothing runs any more.
+    writeFileSync(`${binary}.1.old`, "older");
+    const asset = "agenthub-windows-x64.exe";
+    const { fetchFn } = server({ "/releases/v0.2.0/SHA256SUMS": `${sha("new")}  ${asset}\n`, [`/releases/v0.2.0/${asset}`]: "new" });
+    expect(await selfUpdate({ binary, current: "0.1.0", version: "0.2.0", env: MIRROR, fetch: fetchFn, platform: "win32", arch: "x64", log: () => {}, probe: () => "0.2.0" })).toBe(0);
+    expect(readFileSync(binary, "utf8")).toBe("new");
+    const aside = readdirSync(dir).filter((f) => f.endsWith(".old") && f !== "agenthub.exe.old");
+    expect(aside.map((f) => readFileSync(join(dir, f), "utf8"))).toEqual(["old"]);
   });
 
   it("moves the running .exe aside on Windows, and explains itself when run from Node", async () => {

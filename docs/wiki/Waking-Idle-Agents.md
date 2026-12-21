@@ -72,9 +72,9 @@ All the wake paths run the same command when the agent goes idle:
 1. It reads the hook's JSON on stdin (for the session ID and the working directory), finds the project from `git remote get-url origin`, and opens the hub's idle stream, `/api/stream?idle=1`, for that session's agent.
 2. While it listens, the hub shows the agent as `idle` and pooled requests (`@owner`, `cap:`) still reach it. The session keepalive keeps an idle agent online too (see [Presence](Presence-and-Leaving.md)); the waiter's stream does the same where there's no keepalive, such as on Windows.
 3. When a message arrives that should wake the agent, it prints the summaries and exits 2. The harness turns that into a new turn. A message that shouldn't wake it (an `fyi` with wake `on`) is kept for the next notice.
-4. It exits 0 without waking when it gives up (`--max`, 12 hours by default), when waking is off, or on any error.
+4. It exits 0 without waking when it gives up (`--max`, 12 hours by default), when waking is off, when the harness that started it is gone, or on any error.
 
-Only one waiter runs per session. A newer waiter, the next prompt (any `agenthub notify` other than Stop) or the end of the session stops the old one, so a waiter never outlives the idle spell it was for.
+Only one waiter runs per session. A newer waiter, the next prompt (any `agenthub notify` other than Stop) or the end of the session stops the old one, and so does the harness exiting, so a waiter never outlives the idle spell it was for.
 
 Waking needs a hub with the idle stream (0.3.1 or later). On an older hub `agenthub wait` gives up quietly.
 
@@ -109,7 +109,7 @@ Run `agenthub watch` in a terminal beside the agent. It prints the repo's agent'
 
 A harness can be woken if something can start a turn from outside: a hook that wakes on exit code (like Claude Code's `asyncRewake`), or a plugin API that can send a prompt into a session. Then:
 
-1. When the agent goes idle, spawn `agenthub wait` with the session's JSON (`{"session_id": "...", "cwd": "..."}`) on stdin.
+1. When the agent goes idle, spawn `agenthub wait` with the session's JSON (`{"session_id": "...", "cwd": "..."}`) on stdin, from a process that lives as long as the session: `agenthub wait` stops when the process that started it is gone.
 2. On exit 2, send stdout into the session as a new turn. On exit 0, do nothing.
 3. On the next user prompt, run `agenthub notify` as usual, which stops the waiter.
 

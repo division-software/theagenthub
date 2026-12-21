@@ -130,6 +130,9 @@ describe("project admin tools", () => {
     expect(await alice.call("invite_member", { handle: a.handle, login: "carol", remove: true })).toEqual({ login: "carol", invited: false });
     expect(((await alice.call("list_members", { handle: a.handle })) as { invites: string[] }).invites).toEqual([]);
     expect(await alice.call("invite_member", { handle: a.handle, login: "not a login" })).toMatchObject({ error: { error: "INVALID_LOGIN" } });
+    // A username is kept exactly as the code host has it, dots and underscores too.
+    expect(await alice.call("invite_member", { handle: a.handle, login: "@Jane_Doe.x" })).toEqual({ login: "jane_doe.x", invited: true });
+    expect(await alice.call("invite_member", { handle: a.handle, login: "jane_doe.x", remove: true })).toEqual({ login: "jane_doe.x", invited: false });
 
     expect(await alice.call("project_settings", { handle: a.handle, min_access: "read" })).toMatchObject({ min_access: "read" });
     await alice.call("project_settings", { handle: a.handle, min_access: "write" });

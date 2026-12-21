@@ -150,6 +150,20 @@ describe("join_project", () => {
     expect(p?.aliases).toEqual(["github.com/acme/shop", "github.com/acme/store"]);
   });
 
+  it("finds the new repo, not the renamed one, when a repo takes over an old path", async () => {
+    const repos: Record<string, RepoInfo> = { "acme/shop": shop };
+    const { joins, store } = setup(repos);
+    await joins.join(alice, { remote: "github.com/acme/shop" });
+    // Renamed to acme/store, which the hub hasn't noticed yet, and a new repo is made at acme/shop.
+    repos["acme/shop"] = { ...shop, externalId: "102" };
+    await joins.join(alice, { remote: "github.com/acme/shop" });
+    expect((await store.getProjectByAlias("github.com/acme/shop"))?.key).toBe("github:102");
+    repos["acme/store"] = { ...shop, path: "acme/store" };
+    await joins.join(alice, { remote: "github.com/acme/store" });
+    expect((await store.getProjectByAlias("github.com/acme/store"))?.key).toBe("github:101");
+    expect((await store.getProjectByAlias("github.com/acme/shop"))?.key).toBe("github:102");
+  });
+
   it("warns when the local project and the joined one differ", async () => {
     const { joins } = setup({ "acme/shop": shop });
     const r = await joins.join(alice, { remote: "github.com/acme/shop", localProjectHint: "github.com/acme/billing" });

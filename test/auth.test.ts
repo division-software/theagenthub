@@ -412,6 +412,17 @@ describe("consent for web apps", () => {
     webClient = ((await res.json()) as { client_id: string }).client_id;
   });
 
+  it("shows a refused request here instead of sending the browser to an https redirect", async () => {
+    const good = { response_type: "code", client_id: webClient, redirect_uri: webRedirect, code_challenge: s256(verifier), code_challenge_method: "S256" };
+    // Anyone can register an app, so an error redirect would let a hub link lead to any site, before anyone signed in.
+    for (const wrong of [{ response_type: "token" }, { code_challenge_method: "plain" }, { resource: "https://other.example/mcp" }]) {
+      const res = await get(`/oauth/authorize?${new URLSearchParams({ ...good, ...wrong })}`);
+      expect(res.status).toBe(400);
+      expect(res.headers.get("location")).toBeNull();
+      expect(await res.text()).toContain("Request refused");
+    }
+  });
+
   it("asks before issuing a code to an https redirect, and issues it only after Allow", async () => {
     const { callback, session } = await signInTo(webClient, webRedirect);
     expect(callback.status).toBe(200);
@@ -532,6 +543,34 @@ describe("device flow", () => {
       expect(res.status).toBe(400);
       expect((await authStore.getDeviceGrantByUserCode(d.user_code))!.status).toBe("pending");
     });
+
+    it("keeps the first answer when two arrive at once", async () => {
+      const { callback, d, poll } = await opened();
+      const pending = (await authStore.getDeviceGrantByUserCode(d.user_code))!;
+      await authStore.answerDeviceGrant(pending.deviceCodeHash, { status: "denied" });
+      const spy = vi.spyOn(authStore, "getDeviceGrantByUserCode").mockResolvedValueOnce(pending); // read just before the other answer
+      const res = await answerDevice(callback);
+      spy.mockRestore();
+      expect(res.status).toBe(400);
+      expect(await poll()).toMatchObject({ error: "access_denied" });
+    });
+  });
+
+  it("keeps an approval that arrives while the terminal is asking, and gives out one token for it", async () => {
+    const d = (await (await postForm("/oauth/device_authorization", { client_id: CLI_CLIENT_ID })).json()) as { device_code: string; user_code: string };
+    const poll = () => postForm("/oauth/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: d.device_code, client_id: CLI_CLIENT_ID });
+    const user = await authStore.createUser("device-racer", clock);
+    const read = authStore.getDeviceGrantByCode.bind(authStore);
+    const spy = vi.spyOn(authStore, "getDeviceGrantByCode").mockImplementationOnce(async (hash) => {
+      const g = (await read(hash))!;
+      await authStore.putDeviceGrant({ ...g, status: "approved", userId: user.id }); // Allow, just after the poll read the grant
+      return g;
+    });
+    expect(((await (await poll()).json()) as { error: string }).error).toBe("authorization_pending");
+    spy.mockRestore();
+    clock = new Date(clock.getTime() + 20_000);
+    const both = await Promise.all([poll(), poll()]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 400]);
   });
 
   describe("the install step on the success page", () => {
@@ -636,6 +675,24 @@ describe("launcher token exchange", () => {
     const m = authStore as MemoryAuthStore;
     return [m.access.size, m.refresh.size, [...m.refresh.values()].filter((t) => t.revoked || t.rotatedAt).length];
   }
+
+  it("doesn't bring back a sign-in that's revoked while it's being refreshed", async () => {
+    const cli = await deviceSignIn("alice-code");
+    const { userId, familyId } = (await tokenRecord(cli.access_token))!;
+    const read = authStore.getRefreshToken.bind(authStore);
+    const spy = vi.spyOn(authStore, "getRefreshToken").mockImplementationOnce(async (hash) => {
+      const t = await read(hash);
+      const before = t && { ...t };
+      await authStore.revokeFamily(familyId); // disconnected just after the refresh request read its token
+      return before;
+    });
+    const res = await refresh(cli.refresh_token);
+    spy.mockRestore();
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("invalid_grant");
+    expect((await authStore.listGrants(userId, authServer.resource, clock)).map((g) => g.familyId)).not.toContain(familyId);
+    expect((await refresh(cli.refresh_token)).status).toBe(400);
+  });
 
   it("exchanges a CLI sign-in's refresh token for a launcher credential of the same person, as its own grant", async () => {
     const cli = await deviceSignIn("alice-code");
