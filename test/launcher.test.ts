@@ -1381,6 +1381,36 @@ describe("workers", { timeout: 30_000 }, () => {
     expect(await done).toBe(0);
   });
 
+  it("runs a command that came while its sign-in couldn't be renewed, once the hub sends it again", async () => {
+    const lines: string[] = [];
+    const ac = new AbortController();
+    let failures = 0;
+    const done = runLauncher(base, {
+      store, env, signIn, signal: ac.signal, which: (b) => b === "claude", hostname: () => "expiring-box", platform: "linux",
+      harnessDefs: { "claude-code": fake }, print: (l) => lines.push(l),
+      sleep: (ms, signal) => new Promise((r) => { const t = setTimeout(r, Math.min(ms, 50)); signal?.addEventListener("abort", () => { clearTimeout(t); r(); }); }),
+      fetch: async (input, init) => {
+        if (failures === 0 && init?.body instanceof URLSearchParams && init.body.get("grant_type") === "refresh_token") {
+          failures++;
+          return new Response("bad gateway", { status: 502 });
+        }
+        return fetch(input, init);
+      },
+    });
+    try {
+      await waitFor(() => lines.some((l) => l.startsWith("Online")));
+      const orch = await orchestratorToken("lena");
+      const call = async (name: string, args: Record<string, unknown> = {}) => toolResult(await mcp("/mcp/orchestrator", orch, name, args));
+      store.set({ ...store.get(launcherKey(base))!, accessExpiresAt: 0 });
+      const w = await call("start_session", { project: "github.com/acme/shop", task: "Say hi", machine: readMachineId(base, env) });
+      await waitFor(async () => (await call("worker_status", { worker_id: w.worker_id })).state === "idle");
+      expect(failures).toBe(1);
+    } finally {
+      ac.abort();
+      expect(await done).toBe(0);
+    }
+  });
+
   it("gets a worker's end to the hub after losing the report, and stops one the hub ended meanwhile", async () => {
     const lines: string[] = [];
     const ac = new AbortController();

@@ -506,11 +506,13 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
   const onCommand = async (data: string) => {
     const c = JSON.parse(data) as { command_id: string; kind: string; worker_id: string; mode?: string } & StartCommand;
     if (handled.has(c.command_id)) return;
+    // First, since it can fail (the hub is restarting, say): the command then comes again, and isn't handled yet.
+    const bearer = await token();
     handled.add(c.command_id);
     // Acknowledged first: the hub sends it again until then, and a worker must not start twice.
     await fetchFn(`${hub}/api/launcher/ack`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${await token()}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
       body: JSON.stringify({ machine_id: machineId, command_id: c.command_id }),
       signal: AbortSignal.timeout(10_000),
     }).catch(() => undefined);
