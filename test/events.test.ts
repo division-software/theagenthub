@@ -168,6 +168,8 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
         const discovered = await rpc(path, token, "server/discover");
         expect(discovered.result?.supportedVersions, path).toContain(PROTOCOL);
         expect(discovered.result?.capabilities.extensions?.[EXT], path).toEqual({});
+        // The tools don't change while the hub runs, so no client needs to hold a stream open to hear that they did.
+        expect(discovered.result?.capabilities.tools, path).toEqual({ listChanged: false });
         const client = await connect(token, path);
         expect((client.getServerCapabilities() as Record<string, any>).extensions?.[EXT], path).toBeUndefined();
         await client.close();
