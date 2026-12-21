@@ -2298,6 +2298,11 @@ process.stdout.write(JSON.stringify(list.map(({ config, ...s }) => ({ ...s, enab
     expect(fails).not.toBeInstanceOf(HarnessRefusal);
     expect(fails.message).toBe("couldn't write ~/.codex/log: disk full");
 
+    // For a review, asked the way the worker will run: without the change's own .codex/config.toml.
+    const seenArgs = join(dir, "args.log");
+    await codexHubServers(bin, dir, { FAKE_SETUP: "renamed", FAKE_LOG: seenArgs }, hubOf, { project: true, untrusted: ["/w"] });
+    for (const line of readFileSync(seenArgs, "utf8").trim().split("\n")) expect(line).toContain('-c projects={"/w"={trust_level="untrusted"}}');
+
     // A worker with a project: its own `agenthub` server replaces the person's, so only this hub's other servers are
     // switched off. An ordinary start, with none, asks codex once.
     const log = join(dir, "calls.log");
@@ -2620,13 +2625,14 @@ describe("review workers", { timeout: 30_000 }, () => {
     const argsSeen: Array<Record<string, unknown>> = [];
     // Answers with the diff it was given, and exits.
     const reader = { bin: process.execPath, input: "once" as const, args: (o: Record<string, unknown>) => (argsSeen.push(o), ["-e", `process.stdin.resume().on("end", () => console.log(JSON.stringify(require("node:fs").readFileSync("AGENTHUB_REVIEW.diff", "utf8"))))`]), read: (line: string) => ({ reply: JSON.parse(line) as string }) };
-    const workers = new Workers({ hub: "http://hub.test", workerToken: async () => ({ token: "ahw_x" }), defs: { reader }, policy: launchPolicy({}, env), env, platform: "linux", report: async (r) => void reports.push(r), checkoutFor: () => ({ root, remote: origin }), ...over });
+    const defs: Record<string, unknown> = { reader };
+    const workers = new Workers({ hub: "http://hub.test", workerToken: async () => ({ token: "ahw_x" }), defs: defs as typeof HARNESS_DEFS, policy: launchPolicy({}, env), env, platform: "linux", report: async (r) => void reports.push(r), checkoutFor: () => ({ root, remote: origin }), ...over });
     const review = async (extra: Partial<Parameters<typeof workers.start>[0]> = {}) => {
       await workers.start({ worker_id: "wk_r", agent_name: "w-0000000r", project_id: "github.com/acme/shop", harness: "reader", level: "read", task: "review", review: { base, head, pr: 7 }, ...extra });
-      for (let i = 0; i < 100 && !reports.some((r) => r.state === "stopped" || r.state === "failed"); i++) await new Promise((r) => setTimeout(r, 50));
+      for (let i = 0; i < 100 && !reports.some((r) => r.workerId === (extra.worker_id ?? "wk_r") && ["stopped", "failed"].includes(r.state)); i++) await new Promise((r) => setTimeout(r, 50));
       return reports.at(-1)!;
     };
-    return { userHome, root, git, reports, argsSeen, review, worktree: join(env.AGENTHUB_HOME!, "worktrees", "github.com_acme_shop", "w-0000000r") };
+    return { userHome, root, defs, reports, argsSeen, review, worktree: join(env.AGENTHUB_HOME!, "worktrees", "github.com_acme_shop", "w-0000000r") };
   };
 
   it("never write the diff through a link the change put in its place", async () => {
@@ -2650,6 +2656,40 @@ describe("review workers", { timeout: 30_000 }, () => {
     });
     expect(await t.review()).toMatchObject({ state: "stopped", reply: expect.stringContaining("+in the way") });
     expect(existsSync(t.worktree)).toBe(false);
+  });
+
+  it("tell the harness not to trust the change's folder, and only for a review", async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const t = setup((dir) => writeFileSync(join(dir, "cart.ts"), "x\n"), {});
+    const def = t.defs.reader as { ownHubServers?: unknown };
+    def.ownHubServers = async (o: Record<string, unknown>) => (asked.push(o), []);
+    await t.review();
+    // The worktree as given and resolved, and the checkout it's from, whose trust it would otherwise take.
+    const untrusted = [...new Set([t.worktree, t.root])];
+    expect(t.argsSeen[0]!.untrusted).toEqual(untrusted);
+    expect(asked[0]!.untrusted).toEqual(untrusted);
+    await t.review({ worker_id: "wk_own", agent_name: "w-0000000s", review: undefined, task: "AGENTHUB_REVIEW.diff isn't there" });
+    expect(t.argsSeen[1]!.untrusted).toBeUndefined();
+  });
+
+  it("run without the change's own harness settings and instructions", () => {
+    const hub = { url: "https://hub.example.com", mcpConfig: "/unused" };
+    const codex = HARNESS_DEFS.codex!;
+    const distrust = ["-c", 'projects={"/w/a \\"b\\""={trust_level="untrusted"},"/shop"={trust_level="untrusted"}}'];
+    const args = codex.args({ level: "read", hub, untrusted: ['/w/a "b"', "/shop"] });
+    expect(args.slice(args.indexOf(distrust[1]!) - 1, args.indexOf(distrust[1]!) + 1)).toEqual(distrust);
+    // Else Codex asks before each command in an untrusted folder, and exec refuses it: it couldn't read the diff.
+    expect(args.slice(args.indexOf(distrust[1]!) + 1, args.indexOf(distrust[1]!) + 3)).toEqual(["-c", 'approval_policy="never"']);
+    expect(args).toEqual(expect.arrayContaining(["--sandbox", "read-only"]));
+    expect(codex.args({ level: "read", hub }).join(" ")).not.toContain("trust_level");
+    expect(codex.args({ level: "read", hub }).join(" ")).not.toContain("approval_policy");
+    // Claude Code: never the project's settings, hooks, CLAUDE.md or .mcp.json, and for a review not its AGENTS.md either.
+    const claude = HARNESS_DEFS["claude-code"]!;
+    const review = claude.args({ level: "read", hub, untrusted: ["/w"] });
+    expect(review).toEqual(expect.arrayContaining(["--setting-sources", "user", "--strict-mcp-config"]));
+    const settings = JSON.parse(review[review.indexOf("--settings") + 1]!) as { pluginConfigs: Record<string, unknown> };
+    expect(settings.pluginConfigs["cc-plugin-agents-md@builtin"]).toEqual({ options: { instructionFiles: "claude-md" } });
+    expect(claude.args({ level: "read", hub })).not.toContain("--settings");
   });
 });
 

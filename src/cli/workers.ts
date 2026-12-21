@@ -62,8 +62,10 @@ export interface HarnessDef {
    * `offHub`: the worker has no project, so it gets no Agent Hub server at all (its config file names none).
    * `folder`: it runs in a folder of the person's, which may not be a git repo.
    * `ownHubServers`: the person's own servers for this hub, from `ownHubServers`, to switch off.
+   * `untrusted`: for a review, the folders holding someone else's change (its worktree, and the checkout whose trust
+   *   that would take): the harness must run nothing, and take no instructions, from settings the change brings.
    */
-  args(o: { model?: string | undefined; level: Level; hub: { url: string; mcpConfig: string }; offHub?: boolean | undefined; folder?: boolean | undefined; ownHubServers?: string[] | undefined }): string[];
+  args(o: { model?: string | undefined; level: Level; hub: { url: string; mcpConfig: string }; offHub?: boolean | undefined; folder?: boolean | undefined; ownHubServers?: string[] | undefined; untrusted?: string[] | undefined }): string[];
   /** `stream`: stdin takes JSON user messages and stays open; `once`: stdin takes the prompt as text, then closes. */
   input: "stream" | "once";
   /**
@@ -84,7 +86,7 @@ export interface HarnessDef {
    * switched off, and the worker doesn't start; and with another error when it can't tell, when a worker without a
    * project doesn't start and one with a project starts as before.
    */
-  ownHubServers?(o: { cwd: string; env: NodeJS.ProcessEnv; hub: string; project?: boolean | undefined }): Promise<string[]>;
+  ownHubServers?(o: { cwd: string; env: NodeJS.ProcessEnv; hub: string; project?: boolean | undefined; untrusted?: string[] | undefined }): Promise<string[]>;
 }
 
 /** A harness's reason not to start a worker, in words for the person: shown as it is. */
@@ -93,7 +95,7 @@ export class HarnessRefusal extends Error {}
 export const HARNESS_DEFS: Record<string, HarnessDef> = {
   "claude-code": {
     bin: "claude",
-    args: ({ model, level, hub, offHub }) => [
+    args: ({ model, level, hub, offHub, untrusted }) => [
       "-p",
       "--input-format",
       "stream-json",
@@ -115,6 +117,8 @@ export const HARNESS_DEFS: Record<string, HarnessDef> = {
       // The user's own settings only (their hooks and plugins), never the repo's checked-in ones.
       "--setting-sources",
       "user",
+      // Those leave out a project's hooks, CLAUDE.md, rules and skills. AGENTS.md is read by a setting of its own.
+      ...(untrusted?.length ? ["--settings", CLAUDE_NO_AGENTS_MD] : []),
       // The hub its launcher was started for, with the worker's own token, and no other MCP server. Without a
       // project, no server at all.
       "--mcp-config",
@@ -166,7 +170,7 @@ export const HARNESS_DEFS: Record<string, HarnessDef> = {
   },
   codex: {
     bin: "codex",
-    args: ({ model, level, hub, offHub, folder, ownHubServers }) => [
+    args: ({ model, level, hub, offHub, folder, ownHubServers, untrusted }) => [
       "exec",
       "--json",
       // A folder session's folder needn't be a git repo, which exec otherwise refuses.
@@ -191,11 +195,12 @@ export const HARNESS_DEFS: Record<string, HarnessDef> = {
             ...(ownHubServers ?? []).filter((n) => n !== "agenthub").flatMap(codexServerOff),
           ]),
       ...CODEX_PLUGIN_OFF,
+      ...codexUntrusted(untrusted),
       ...(model ? ["-m", model] : []),
       "-",
     ],
     input: "once",
-    ownHubServers: ({ cwd, env, hub, project }) => codexHubServers("codex", cwd, env, hub, { project }),
+    ownHubServers: ({ cwd, env, hub, project, untrusted }) => codexHubServers("codex", cwd, env, hub, { project, untrusted }),
     read: (line) => {
       const ev = parseJson(line);
       const item = ev?.item as { type?: string; text?: string; command?: string; changes?: Array<{ path?: string }>; server?: string; tool?: string } | undefined;
@@ -215,6 +220,18 @@ export const HARNESS_DEFS: Record<string, HarnessDef> = {
  * quoted form is kept for Codex versions that read it that way.
  */
 export const CODEX_PLUGIN_OFF = ["-c", "plugins.agenthub@agenthub.enabled=false", "-c", 'plugins."agenthub@agenthub".enabled=false'];
+/**
+ * Codex starts the MCP servers in a repo's .codex/config.toml, outside its sandbox, and takes its AGENTS.md, when the
+ * person trusts the repo, worktrees of it included. Not for these folders. As one inline table: Codex 0.178 silently
+ * ignores the dotted form (`projects."<path>".trust_level`). In an untrusted folder Codex asks before any command, which
+ * exec refuses, even to read the diff; `never` runs them in the sandbox as before, and nothing can ask to leave it.
+ * Checked with `codex exec` itself.
+ */
+function codexUntrusted(folders: string[] | undefined): string[] {
+  return folders?.length ? ["-c", `projects={${folders.map((f) => `${JSON.stringify(f)}={trust_level="untrusted"}`).join(",")}}`, "-c", 'approval_policy="never"'] : [];
+}
+/** Claude Code reads CLAUDE.md files only, not AGENTS.md: under the setting's ID now, and before v2.1.285. */
+const CLAUDE_NO_AGENTS_MD = JSON.stringify({ pluginConfigs: Object.fromEntries(["cc-plugin-agents-md@builtin", "agents-md@builtin"].map((id) => [id, { options: { instructionFiles: "claude-md" } }])) });
 /** One of the person's own servers from config.toml, off. Only valid when there is one by that name. */
 function codexServerOff(name: string): string[] {
   return ["-c", `mcp_servers.${name}.enabled=false`];
@@ -232,13 +249,13 @@ const CODEX_SERVER_NAME = /^[A-Za-z0-9_-]{1,100}$/;
  * can't be reached; or it stays on), rejects with a HarnessRefusal; when codex can't be asked or fails another way,
  * with another error, in codex's own words.
  */
-export async function codexHubServers(bin: string, cwd: string, env: NodeJS.ProcessEnv, hub: string, o: { project?: boolean | undefined; timeoutMs?: number | undefined } = {}): Promise<string[]> {
+export async function codexHubServers(bin: string, cwd: string, env: NodeJS.ProcessEnv, hub: string, o: { project?: boolean | undefined; untrusted?: string[] | undefined; timeoutMs?: number | undefined } = {}): Promise<string[]> {
   type Server = { name?: unknown; enabled?: unknown; transport?: { url?: unknown } };
   const timeout = o.timeoutMs ?? 15_000;
   /** Codex's server list with `off` switched off; rejects with a CodexFailed in its own words. */
   const list = async (off: string[]) => {
     const out = await new Promise<string>((ok, no) =>
-      execFile(bin, ["mcp", "list", "--json", ...CODEX_PLUGIN_OFF, ...off.flatMap(codexServerOff)], { cwd, env, timeout, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) =>
+      execFile(bin, ["mcp", "list", "--json", ...CODEX_PLUGIN_OFF, ...codexUntrusted(o.untrusted), ...off.flatMap(codexServerOff)], { cwd, env, timeout, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) =>
         err ? no(codexFailed(err, String(stderr))) : ok(stdout),
       ),
     );
@@ -862,9 +879,11 @@ export class Workers {
     // with a project still starts when the check itself fails, as it did before there was one: its own server is the
     // hub's, and the launcher says so in its log.
     let ownHubServers: string[] = [];
+    // Someone else's change: nothing in its tree may act through the harness's own settings.
+    const untrusted = review ? [...new Set([dir, realDir(dir), root, realDir(root)])] : undefined;
     if (def.ownHubServers) {
       try {
-        ownHubServers = await def.ownHubServers({ cwd: dir, env, hub: this.d.hub, project: !!granted });
+        ownHubServers = await def.ownHubServers({ cwd: dir, env, hub: this.d.hub, project: !!granted, untrusted });
       } catch (err) {
         const why = (err as Error).message.split("\n")[0];
         if (granted && !(err instanceof HarnessRefusal)) {
@@ -879,7 +898,7 @@ export class Workers {
     }
     let child: ChildProcess;
     try {
-      child = spawn(def.bin, def.args({ model: c.model, level: c.level, hub: { url: this.d.hub, mcpConfig }, offHub: !granted, folder: inFolder, ownHubServers }), { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
+      child = spawn(def.bin, def.args({ model: c.model, level: c.level, hub: { url: this.d.hub, mcpConfig }, offHub: !granted, folder: inFolder, ownHubServers, untrusted }), { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
     } catch (err) {
       rmSync(mcpConfig, { force: true });
       undo();
