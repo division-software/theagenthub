@@ -4,6 +4,8 @@ Releases of the `agenthub` CLI and the harness plugins, which ship at the same v
 
 ## Unreleased
 
+- **MCP events are the default way to wake an agent whose client supports them.** The hub asks Claude Code (with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1`) and OpenCode 2 agents to subscribe to their messages and directives. The hooks stand down while the subscriptions are open and take over again when they close. `agenthub settings wake off`, `directives off` and `wake-act ask` still apply: the session-start notice passes them on. See [Events](docs/wiki/Events.md).
+- **The hub speaks MCP `2026-07-28`**, with events as the final spec has them. Clients on older protocol versions keep the same tools; they are no longer offered events, which followed a draft.
 - **Security: signing in a terminal now asks you to allow it.** After `agenthub login` (or a launcher's own browser sign-in), the hub shows the code and waits for you to press **Allow**. Before, opening a sign-in link that someone else had started could sign their terminal in as you. If you run your own hub, update it. The CLI needs no update.
 - **Members stay when the code host only has a hiccup.** A rate limit, or a wrong client secret on the hub, while refreshing someone's code-host sign-in no longer removes them from their projects.
 - **Invites match the exact username on the code host.** An invite for `jane-doe` no longer lets in `jane_doe`, and `invite_member` accepts dots and underscores. Older invites keep working as before; invite the person again to make one exact.
