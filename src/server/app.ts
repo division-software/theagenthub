@@ -1370,7 +1370,7 @@ async function handleLauncher(deps: AppDeps, req: IncomingMessage, res: ServerRe
     if (!body || typeof body !== "object") return json(res, 400, { error: "INVALID_JSON" });
     const p = body as Record<string, unknown>;
     if (route === `POST ${LAUNCHER_PATH}/register`) {
-      const { machine, projects, checkouts } = await launchers.register(user, {
+      const { machine, projects, checkouts, ended } = await launchers.register(user, {
         machineId: typeof p.machine_id === "string" ? p.machine_id : undefined,
         name: typeof p.name === "string" ? p.name : "",
         os: typeof p.os === "string" ? p.os : "",
@@ -1379,7 +1379,7 @@ async function handleLauncher(deps: AppDeps, req: IncomingMessage, res: ServerRe
         capabilities: Array.isArray(p.capabilities) ? p.capabilities : [],
         workers: Array.isArray(p.workers) ? p.workers : undefined,
       });
-      return json(res, 200, { machine_id: machine.id, name: machine.name, harnesses: machine.harnesses, projects, checkouts });
+      return json(res, 200, { machine_id: machine.id, name: machine.name, harnesses: machine.harnesses, projects, checkouts, ended });
     }
     const machineId = typeof p.machine_id === "string" ? p.machine_id : "";
     if (route === `POST ${LAUNCHER_PATH}/ack`) {

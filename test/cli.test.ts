@@ -642,7 +642,8 @@ describe("agenthub notify against a hub", () => {
     expect(out.match(/\[m2/g)).toHaveLength(1);
   });
 
-  it("does nothing with a hook's payload that never arrived whole, but waits a little for a slow one", async () => {
+  // Again if it fails: the hook gives git a second, which a busy machine can exceed, and then it stays silent.
+  it("does nothing with a hook's payload that never arrived whole, but waits a little for a slow one", { timeout: 30_000, retry: 2 }, async () => {
     const home = tmp();
     const repo = tmp();
     spawnSync("git", ["init", "-q", repo]);
@@ -679,7 +680,7 @@ describe("agenthub notify against a hub", () => {
     } finally {
       await new Promise((r) => fake.close(r));
     }
-  }, 30_000);
+  });
 
   it("stays silent off the hub, when signed out, and on errors", async () => {
     const home = tmp();

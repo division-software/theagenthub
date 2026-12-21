@@ -17,6 +17,7 @@
       "properties": {
         "agenthub.command": {
           "type": "string",
+          "scope": "machine",
           "default": "",
           "description": "The agenthub CLI. Empty: agenthub on PATH, else ~/.local/bin/agenthub."
         }

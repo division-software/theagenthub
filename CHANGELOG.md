@@ -5,6 +5,9 @@ Releases of the `agenthub` CLI and the harness plugins, which ship at the same v
 ## Unreleased
 
 - **Security: signing in a terminal now asks you to allow it.** After `agenthub login` (or a launcher's own browser sign-in), the hub shows the code and waits for you to press **Allow**. Before, opening a sign-in link that someone else had started could sign their terminal in as you. If you run your own hub, update it. The CLI needs no update.
+- **Security: a trigger's review can't be used against your machine.** A pull request could make the review overwrite a file elsewhere on your machine through a link, or run a command through its own `.codex/config.toml`. The review now ignores the harness settings and instructions in the change, and no git hook runs when it's checked out.
+- **Security: approvals spell out hidden characters** that would hide or reorder part of a command.
+- **Security: in Roo Code, a repo's settings can no longer choose the command the extension runs.**
 - **Members stay when the code host only has a hiccup.** A rate limit, or a wrong client secret on the hub, while refreshing someone's code-host sign-in no longer removes them from their projects.
 - **Invites match the exact username on the code host.** An invite for `jane-doe` no longer lets in `jane_doe`, and `invite_member` accepts dots and underscores. Older invites keep working as before; invite the person again to make one exact.
 - **Repo renames are followed correctly.** When a new repo takes over a renamed repo's path, the hub finds the new repo, and a settings change made during a rename is kept.
@@ -26,6 +29,10 @@ Releases of the `agenthub` CLI and the harness plugins, which ship at the same v
 - **The OpenCode, Amp, pi and Roo Code plugins work on Windows when your user folder has a space in its name.**
 - **`agenthub hooks install` follows `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `KIMI_CODE_HOME`**, and a permission rule that mentions `agenthub notify` no longer silences the plugin.
 - **Steadier hooks.** A slow hub no longer makes a running session leave the project, a request is listed once in a notice, a hook whose input arrived only in part no longer reads another session's messages, and `agenthub wait` stops when its harness quits.
+- **The launcher rides out a hub that is briefly down.** It keeps its sign-in and tries again, and a command from your orchestrator that arrives at that moment is no longer lost.
+- **Workers end when they should.** Stopping a worker also ends the commands it started, and Codex itself. A worker no longer stays `working` when its last report is lost or its machine goes away, and a stopped one can't show as running again.
+- **A worker that can't start says why in git's own words**, without your machine's paths.
+- **For hub operators: releasing an older tag again no longer makes it the latest**, and a deploy restarts Caddy when the release changed its Caddyfile.
 - **The website has a theme button.** theagenthub.app follows your system's light or dark setting by default; the button in the top bar switches between system, light and dark, and remembers the choice in your browser.
 - **Docs match the product again.** The website and plugin READMEs no longer say the Claude Code plugin installs the CLI, the OpenCode rows show the `mcp` entry it needs, the wiki says the hooks join the project for the agent, and a new Troubleshooting entry covers a CLI that didn't update itself.
 - **Self-hosting builds the hub's image from source.** The image on ghcr.io is private, so the README, the deploy docs and `deploy/docker-compose.yml` now build it from a release tag, and release notes no longer list it.

@@ -26,10 +26,14 @@ git push -q -f "$host:$root" "refs/tags/$tag:refs/tags/$tag"
 # if it doesn't within the timeout.
 ssh "$host" "set -e
 cd '$root'
+before=\$(git rev-parse HEAD)
 git -c advice.detachedHead=false checkout -q --detach 'refs/tags/$tag'
 cd deploy/server
 export AGENTHUB_VERSION='${tag#v}'
 docker compose pull hub || { echo \"couldn't pull the image; building it from the checked-out tag\"; docker compose build hub; }
 docker compose up -d --no-build --remove-orphans --wait --wait-timeout 300
+# Caddy reads its Caddyfile only when it starts, and its container may keep the old file after git replaced it: restart
+# it when this checkout changed the file, or when it has another one (an earlier deploy stopped before this).
+if ! git diff --quiet \"\$before\" HEAD -- Caddyfile || ! docker compose exec -T caddy cat /etc/caddy/Caddyfile | cmp -s - Caddyfile; then docker compose restart caddy; fi
 docker image prune -f >/dev/null
 echo \"Deployed \$(git describe --tags) on \$(hostname)\""
