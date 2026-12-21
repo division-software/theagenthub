@@ -658,6 +658,8 @@ export class Workers {
   private readonly seen = new Set<string>();
   /** Each worker's reports, sent one after another so the hub gets them in order. */
   private readonly queues = new Map<string, Promise<unknown>>();
+  /** Last reports (stopped or failed) the hub didn't take, by worker: sent again before each register. */
+  private readonly lost = new Map<string, WorkerReport>();
 
   constructor(private readonly d: WorkerDeps) {}
 
@@ -670,7 +672,33 @@ export class Workers {
 
   /** Sends a report after the worker's earlier ones. */
   private send(r: WorkerReport): Promise<ReportAnswer> {
-    return this.enqueue(r.workerId, () => this.d.report(r));
+    return this.enqueue(r.workerId, async () => {
+      const answer = await this.d.report(r);
+      if (!answer && (r.state === "stopped" || r.state === "failed")) this.lost.set(r.workerId, r);
+      return answer;
+    });
+  }
+
+  /** Sends the last reports the hub didn't take again. Those it still doesn't take stay in `unreported`. */
+  async resend(): Promise<void> {
+    const again = [...this.lost.values()];
+    this.lost.clear();
+    await Promise.all(again.map((r) => this.send(r)));
+  }
+
+  /** Workers that ended, which the hub hasn't heard. */
+  get unreported(): string[] {
+    return [...this.lost.keys()];
+  }
+
+  /** The hub took a register that didn't list these, so it has ended them: nothing is left to report. */
+  settled(ids: string[]): void {
+    for (const id of ids) this.lost.delete(id);
+  }
+
+  /** Ends the workers the hub counts as ended (a stop that came too late for a sleeping machine, say), if they run here. */
+  async end(ids: string[]): Promise<void> {
+    for (const id of ids) if (this.running.has(id)) await this.stop(id, "kill");
   }
 
   /** Sends a directive report in the worker's order, so "done" never overtakes "delivered". */
@@ -754,12 +782,12 @@ export class Workers {
   }
 
   /**
-   * Every worker this launcher has handled since it started, running or not. Register sends these: the hub stops
-   * the machine's other workers, which a previous launcher ran. A worker started while a register was in flight is
-   * in this list already, so the hub never stops one this launcher has.
+   * Every worker this launcher has handled since it started, running or not, but for those whose end the hub hasn't
+   * heard. Register sends these: the hub stops the machine's other workers, which a previous launcher ran. A worker
+   * started while a register was in flight is in this list already, so the hub never stops one this launcher has.
    */
   get known(): string[] {
-    return [...new Set([...this.seen, ...this.running.keys()])];
+    return [...new Set([...this.seen, ...this.running.keys()])].filter((id) => !this.lost.has(id));
   }
 
   /** The harnesses this launcher can start, of those found. */

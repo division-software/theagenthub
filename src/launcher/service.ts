@@ -191,9 +191,10 @@ export class LauncherService {
   /**
    * Registers this launcher's machine, or updates it. A known machine id taken over by a new credential of the same
    * person (they signed the launcher in again) is rebound to it, and the old credential is revoked, so a machine
-   * never has two.
+   * never has two. `ended`: of the workers its launcher listed, those the hub counts as ended, for it to stop if they
+   * still run there.
    */
-  async register(user: User, input: RegisterInput): Promise<{ machine: Machine; projects: string[]; checkouts: Array<{ remote: string; project_id: string }> }> {
+  async register(user: User, input: RegisterInput): Promise<{ machine: Machine; projects: string[]; checkouts: Array<{ remote: string; project_id: string }>; ended: string[] }> {
     const familyId = launcherFamily(user);
     const now = this.now();
     const harnesses = cleanHarnesses(input.harnesses);
@@ -215,21 +216,24 @@ export class LauncherService {
     }
     await this.o.store.putMachine(machine);
     if (replaced) await this.o.revokeFamily(replaced);
-    if (input.workers) await this.reconcile(machine, new Set(input.workers.filter((w) => typeof w === "string")));
-    return { machine, projects: ids, checkouts };
+    const ended = input.workers ? await this.reconcile(machine, new Set(input.workers.filter((w) => typeof w === "string"))) : [];
+    return { machine, projects: ids, checkouts, ended };
   }
 
   /**
    * Marks the machine's active workers that its launcher doesn't know as stopped: a previous launcher ran them, and
-   * it was stopped or killed. A start still waiting to be picked up is left alone.
+   * it was stopped or killed. A start still waiting to be picked up is left alone. Returns those it knows that ended.
    */
-  private async reconcile(machine: Machine, running: Set<string>): Promise<void> {
+  private async reconcile(machine: Machine, running: Set<string>): Promise<string[]> {
     const pending = new Set((await this.o.store.pendingCommands(machine.id, this.now())).filter((c) => c.kind === "start").map((c) => c.workerId));
+    const ended: string[] = [];
     for (const w of await this.o.store.listMachineWorkers(machine.id)) {
+      if (!ACTIVE.includes(w.state) && running.has(w.id)) ended.push(w.id);
       if (!ACTIVE.includes(w.state) || running.has(w.id) || pending.has(w.id)) continue;
       await this.o.store.putWorker({ ...w, state: "stopped", error: w.error ?? "its launcher no longer runs it", updatedAt: this.now() });
       await this.ended(w, "stopped");
     }
+    return ended;
   }
 
   // ------------------------------------------------------------ workers
@@ -958,7 +962,8 @@ export class LauncherService {
   }
 
   /**
-   * Fails workers whose start, and directives whose delivery, nobody picked up in time, and expires old directives.
+   * Fails workers whose start, and directives whose delivery, nobody picked up in time, ends those whose stop nobody
+   * did (their machine is gone; if it comes back with them, `register` tells it), and expires old directives.
    * Safe to call often, from any hub instance.
    */
   async expire(): Promise<void> {
@@ -966,8 +971,14 @@ export class LauncherService {
       if (c.kind === "directive" && typeof c.payload.directive_id === "string") {
         await this.o.store.updateDirective(c.payload.directive_id, ["queued"], { state: "failed", error: "its machine didn't pick it up in time" }, this.now());
       }
-      if (c.kind !== "start") continue;
+      if (c.kind !== "start" && c.kind !== "stop") continue;
       const w = await this.o.store.getWorker(c.workerId);
+      if (c.kind === "stop") {
+        if (!w || !ACTIVE.includes(w.state)) continue;
+        await this.o.store.putWorker({ ...w, state: "stopped", error: w.error ?? "its machine didn't pick up the stop in time", updatedAt: this.now() });
+        await this.ended(w, "stopped");
+        continue;
+      }
       if (w?.state === "starting") {
         await this.o.store.putWorker({ ...w, state: "failed", error: "its machine didn't pick up the start in time", updatedAt: this.now() });
         await this.ended(w, "failed");

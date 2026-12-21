@@ -377,7 +377,7 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
       });
       return res.ok ? ((await res.json()) as { state?: string }) : undefined;
     } catch {
-      return undefined; // the hub reconciles on the next register
+      return undefined; // a worker's last report goes again before the next register, which else has the hub end it
     }
   };
   const reportDirective = async (r: { directiveId: string; state: string; reply?: string; error?: string }) => {
@@ -531,9 +531,11 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
     const harnesses = found.map((h) => ({ ...h, ...(startable.has(h.id) ? { startable: true } : {}) }));
     // The extra ones first: the hub keeps only so many.
     const projects = [...new Set([...extra, ...Object.keys(liveCheckouts(env))])];
+    await workers.resend();
     for (let attempt = 0; attempt < 3; attempt++) {
       const machineId = readMachineId(hub, env);
       const bearer = await token();
+      const unreported = workers.unreported;
       const res = await fetchFn(`${hub}/api/launcher/register`, {
         method: "POST",
         headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
@@ -569,7 +571,9 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
         }
       }
       if (!res.ok) throw new Error(`the hub answered HTTP ${res.status} to registering the machine`);
-      const r = (await res.json()) as { machine_id: string; name: string; harnesses: Array<{ id: string }>; projects: string[]; checkouts?: CheckoutMap };
+      const r = (await res.json()) as { machine_id: string; name: string; harnesses: Array<{ id: string }>; projects: string[]; checkouts?: CheckoutMap; ended?: string[] };
+      workers.settled(unreported);
+      if (r.ended?.length) await workers.end(r.ended);
       if (r.machine_id !== machineId) writeMachineId(hub, r.machine_id, env);
       accepted = r.checkouts ?? [];
       const summary = `Connected ${r.name} to ${hub} as machine ${r.machine_id}.\n  harnesses: ${r.harnesses.map((h) => h.id).join(", ") || "none found"}\n  projects:  ${r.projects.join(", ") || "none yet (they appear once you've used Agent Hub in a repo here)"}`;
