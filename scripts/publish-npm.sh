@@ -13,6 +13,10 @@ for dir in dist-plugins/npm/*/; do
     echo "$name@$version is already on npm"
     continue
   fi
-  echo "Publishing $name@$version"
-  (cd "$dir" && npm publish --access public "$@")
+  # npm makes whatever is published last its `latest`, so an older version gets a tag of its own.
+  latest="$(npm view "$name" version 2>/dev/null || true)"
+  older=""
+  if [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]; then older="--tag older"; fi
+  echo "Publishing $name@$version${older:+ (npm has $latest, which stays latest)}"
+  (cd "$dir" && npm publish --access public $older "$@")
 done

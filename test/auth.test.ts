@@ -491,8 +491,9 @@ describe("device flow", () => {
   });
 
   describe("the Allow step", () => {
-    async function opened(resource?: string) {
+    async function opened(resource?: string, signInAfterMs = 0) {
       const d = (await (await postForm("/oauth/device_authorization", { client_id: CLI_CLIENT_ID, ...(resource ? { resource } : {}) })).json()) as { device_code: string; user_code: string };
+      clock = new Date(clock.getTime() + signInAfterMs);
       // Someone else entered the code; the person only opens the sign-in link that came back, in their own browser.
       const { callback } = await signInThroughCodeHost(await postForm("/device", { user_code: d.user_code }), "acme-ghes", "bob-code");
       const poll = async () => {
@@ -536,9 +537,9 @@ describe("device flow", () => {
     });
 
     it("refuses an answer that comes after the code expired", async () => {
-      const { callback, d } = await opened();
-      const grant = (await authStore.getDeviceGrantByUserCode(d.user_code))!;
-      await authStore.putDeviceGrant({ ...grant, expiresAt: new Date(clock.getTime() - 1000) });
+      // The person signs in halfway through the code's 10 minutes, so the Allow page itself is still good when it runs out.
+      const { callback, d } = await opened(undefined, 5 * 60_000);
+      clock = new Date(clock.getTime() + 5 * 60_000 + 1000);
       const res = await answerDevice(callback);
       expect(res.status).toBe(400);
       expect((await authStore.getDeviceGrantByUserCode(d.user_code))!.status).toBe("pending");

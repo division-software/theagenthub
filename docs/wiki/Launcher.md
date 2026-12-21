@@ -92,7 +92,7 @@ The worker's sign-in acts only as the worker's own agent on its project, can't m
 | **Codex** | Runs in Codex's read-only sandbox. | Runs in Codex's workspace-write sandbox, which lets it edit files and run commands inside its worktree. |
 | **Both** | The hub's own tools are allowed without asking, on its own hub only. | Same |
 
-A Claude Code worker loads only your own Claude settings (your hooks, plugins and allow rules), never the repo's checked-in `.claude/settings.json` or local settings. So a repo can't add hooks that run in a worker, or allow rules that skip your approval. A Codex worker runs with your Codex config as usual, so a repo's own Codex settings apply as when you open a session there.
+A Claude Code worker loads only your own Claude settings (your hooks, plugins and allow rules), never the repo's checked-in `.claude/settings.json` or local settings. So a repo can't add hooks that run in a worker, or allow rules that skip your approval. A Codex worker runs with your Codex config as usual, so a repo's own Codex settings apply as when you open a session there. A [trigger](Triggers.md)'s review is the exception: it never uses the settings or `AGENTS.md` of the change it reviews.
 
 A Claude Code worker also takes [directives](Orchestrator.md#directives) while it runs: the launcher writes each one into its session and reports its answer. A Codex worker does one task and can't.
 

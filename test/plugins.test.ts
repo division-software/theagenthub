@@ -434,6 +434,12 @@ esac
 });
 
 describe("Roo Code extension", () => {
+  it("takes the command to run from the person's own settings, never from a repo's", () => {
+    const { contributes } = JSON.parse(readFileSync(join(root, "..", "roo", "package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { scope?: string }> } } };
+    // VS Code ignores a machine setting in a workspace's .vscode/settings.json.
+    expect(contributes.configuration.properties["agenthub.command"]?.scope).toBe("machine");
+  });
+
   it("keeps a finished task going for a request, else wakes it when one arrives", async () => {
     const { connectRoo } = await import("../plugins/roo/src/bridge.js");
     const dir = tmp();
