@@ -676,6 +676,30 @@ function contract(name: string, make: () => Promise<Both>, old: (projectKey: str
       expect((await s.getDeviceGrantByUserCode("BCDF-GHJK"))?.status).toBe("approved");
       expect((await s.getDeviceGrantByCode("d1"))?.userId).toBe("u1");
     });
+
+    it("moves a device grant on one step at a time: a poll never undoes an answer, and an approval is used once", async () => {
+      const g = { clientId: "c1", scope: "agenthub", resource: "r", status: "pending" as const, intervalSec: 5, expiresAt: new Date(t0.getTime() + 60_000) };
+      await s.putDeviceGrant({ ...g, deviceCodeHash: "d2", userCode: "CCCC-CCCC" });
+      await s.putDeviceGrant({ ...g, deviceCodeHash: "d3", userCode: "DDDD-DDDD" });
+      expect(await s.useDeviceGrant("d2")).toBeUndefined(); // not answered yet
+      await s.pollDeviceGrant("d2", t0, 10);
+      expect(await s.getDeviceGrantByCode("d2")).toMatchObject({ status: "pending", lastPolledAt: t0, intervalSec: 10 });
+
+      expect(await s.answerDeviceGrant("d2", { status: "approved", userId: "u1" })).toBe(true);
+      expect(await s.answerDeviceGrant("d2", { status: "approved", userId: "u2" })).toBe(false);
+      expect(await s.answerDeviceGrant("d2", { status: "denied" })).toBe(false);
+      await s.pollDeviceGrant("d2", new Date(t0.getTime() + 1000), 15);
+      expect(await s.getDeviceGrantByCode("d2")).toMatchObject({ status: "approved", userId: "u1", intervalSec: 10 });
+      const used = await Promise.all([s.useDeviceGrant("d2"), s.useDeviceGrant("d2")]);
+      expect(used.filter(Boolean)).toHaveLength(1);
+      expect(used.find(Boolean)).toMatchObject({ userId: "u1", clientId: "c1", resource: "r" });
+      expect((await s.getDeviceGrantByCode("d2"))?.status).toBe("used");
+
+      expect(await s.answerDeviceGrant("d3", { status: "denied" })).toBe(true);
+      expect(await s.useDeviceGrant("d3")).toBeUndefined();
+      expect((await s.getDeviceGrantByCode("d3"))?.userId).toBeUndefined();
+      expect(await s.answerDeviceGrant("nope", { status: "denied" })).toBe(false);
+    });
   });
 }
 

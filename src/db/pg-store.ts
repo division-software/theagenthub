@@ -1088,6 +1088,24 @@ export class PgStore implements Store, AuthStore {
     );
   }
 
+  async answerDeviceGrant(deviceCodeHash: string, answer: { status: "approved"; userId: string } | { status: "denied" }): Promise<boolean> {
+    const r = await this.pool.query("UPDATE device_grants SET status = $2, user_id = $3 WHERE device_code_hash = $1 AND status = 'pending'", [
+      deviceCodeHash,
+      answer.status,
+      answer.status === "approved" ? answer.userId : null,
+    ]);
+    return !!r.rowCount;
+  }
+
+  async pollDeviceGrant(deviceCodeHash: string, at: Date, intervalSec: number): Promise<void> {
+    await this.pool.query("UPDATE device_grants SET last_polled_at = $2, interval_sec = $3 WHERE device_code_hash = $1 AND status = 'pending'", [deviceCodeHash, at, intervalSec]);
+  }
+
+  async useDeviceGrant(deviceCodeHash: string): Promise<DeviceGrant | undefined> {
+    const r = await this.one("UPDATE device_grants SET status = 'used' WHERE device_code_hash = $1 AND status = 'approved' RETURNING *", [deviceCodeHash]);
+    return r && deviceFromRow(r);
+  }
+
   async getDeviceGrantByCode(deviceCodeHash: string): Promise<DeviceGrant | undefined> {
     const r = await this.one("SELECT * FROM device_grants WHERE device_code_hash = $1", [deviceCodeHash]);
     return r && deviceFromRow(r);

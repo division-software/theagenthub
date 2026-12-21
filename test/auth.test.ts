@@ -471,6 +471,23 @@ describe("device flow", () => {
     expect(((await (await poll()).json()) as { error: string }).error).toBe("invalid_grant"); // single use
   });
 
+  it("keeps an approval that arrives while the terminal is asking, and gives out one token for it", async () => {
+    const d = (await (await postForm("/oauth/device_authorization", { client_id: CLI_CLIENT_ID })).json()) as { device_code: string; user_code: string };
+    const poll = () => postForm("/oauth/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: d.device_code, client_id: CLI_CLIENT_ID });
+    const user = await authStore.createUser("device-racer", clock);
+    const read = authStore.getDeviceGrantByCode.bind(authStore);
+    const spy = vi.spyOn(authStore, "getDeviceGrantByCode").mockImplementationOnce(async (hash) => {
+      const g = (await read(hash))!;
+      await authStore.putDeviceGrant({ ...g, status: "approved", userId: user.id }); // Allow, just after the poll read the grant
+      return g;
+    });
+    expect(((await (await poll()).json()) as { error: string }).error).toBe("authorization_pending");
+    spy.mockRestore();
+    clock = new Date(clock.getTime() + 20_000);
+    const both = await Promise.all([poll(), poll()]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 400]);
+  });
+
   describe("the install step on the success page", () => {
     const INSTALL = "Install on your GitHub repos";
     async function signedInPage(instanceId: string): Promise<string> {

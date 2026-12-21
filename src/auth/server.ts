@@ -869,12 +869,13 @@ export class AuthServer {
         if (grant.status === "used") return oauthError(res, 400, "invalid_grant", "device code already used");
         if (grant.status === "pending") {
           const tooSoon = grant.lastPolledAt && now.getTime() - grant.lastPolledAt.getTime() < grant.intervalSec * 1000;
-          await this.d.auth.putDeviceGrant({ ...grant, lastPolledAt: now, ...(tooSoon ? { intervalSec: grant.intervalSec + 5 } : {}) });
+          await this.d.auth.pollDeviceGrant(grant.deviceCodeHash, now, tooSoon ? grant.intervalSec + 5 : grant.intervalSec);
           this.waiting.add(res);
           return oauthError(res, 400, tooSoon ? "slow_down" : "authorization_pending", "waiting for the user to sign in");
         }
-        await this.d.auth.putDeviceGrant({ ...grant, status: "used" });
-        return json(res, 200, await this.issue(grant.userId!, client.clientId, grant.scope, grant.resource, randomToken("fam_", 12)), noStore);
+        const used = await this.d.auth.useDeviceGrant(grant.deviceCodeHash);
+        if (!used) return oauthError(res, 400, "invalid_grant", "device code already used");
+        return json(res, 200, await this.issue(used.userId!, client.clientId, grant.scope, grant.resource, randomToken("fam_", 12)), noStore);
       }
 
       case TOKEN_EXCHANGE_GRANT:
