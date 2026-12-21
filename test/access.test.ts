@@ -163,6 +163,24 @@ function suite(name: string, makeStore: MakeStore) {
       expect(await checker.sweep()).toEqual({ kept: 1, revoked: 0, retry: 0 });
     });
 
+    it("keeps a member whose token refresh failed for the hub's own reasons, and removes one whose sign-in the host refused", async () => {
+      await join(alice);
+      const expire = () => store.putLinkedAccount({ userId: alice.id, instanceId: "github", providerUserId: "alice", accessToken: "old-alice", refreshToken: "ref-alice", expiresAt: clock });
+      const answer = (status: number, body: unknown) => {
+        const host = codeHostAuth(async () => ({ status, ok: status < 400, json: async () => body }));
+        refreshResult = () => host.refresh(new ProviderRegistry(enterpriseConfig().instances).get("github")!, "ref-alice", clock) as Promise<{ accessToken: string }>;
+      };
+      for (const [status, body] of [[429, { error: "invalid_grant" }], [200, { error: "incorrect_client_credentials" }], [401, { error: "invalid_client" }]] as const) {
+        at(16);
+        await expire();
+        answer(status, body);
+        expect(await checker.sweep()).toEqual({ kept: 0, revoked: 0, retry: 1 });
+      }
+      at(16);
+      answer(200, { error: "bad_refresh_token" });
+      expect(await checker.sweep()).toEqual({ kept: 0, revoked: 1, retry: 0 });
+    });
+
     it("follows renames and drops repos that now belong to someone else", async () => {
       await join(alice);
       await join(bob);
@@ -228,5 +246,19 @@ describe("code-host token refresh requests", () => {
   it("treats GitHub's 200-with-error as refused and 5xx as unavailable", async () => {
     await expect(capture(200, { error: "bad_refresh_token" }).auth.refresh(registry.get("acme-ghes")!, "r", now)).rejects.toMatchObject({ kind: "refused" });
     await expect(capture(503, {}).auth.refresh(registry.get("acme-ghes")!, "r", now)).rejects.toMatchObject({ kind: "unavailable" });
+  });
+
+  it("blames the person's sign-in only when the host's OAuth error is about it", async () => {
+    const kindOf = (status: number, body: unknown) => capture(status, body).auth.refresh(registry.get("acme-ghes")!, "r", now).then(() => "ok", (e: { kind: string }) => e.kind);
+    expect(await kindOf(400, { error: "invalid_grant" })).toBe("refused");
+    expect(await kindOf(400, { error: "something_new" })).toBe("refused"); // unknown: don't keep access on a guess
+    // The hub's own credentials, or the host asking to slow down.
+    expect(await kindOf(200, { error: "incorrect_client_credentials" })).toBe("unavailable");
+    expect(await kindOf(401, { error: "invalid_client" })).toBe("unavailable");
+    expect(await kindOf(400, { error: "unauthorized_client" })).toBe("unavailable");
+    expect(await kindOf(429, { error: "invalid_grant" })).toBe("unavailable");
+    // No OAuth answer at all, such as a proxy's or a firewall's page.
+    expect(await kindOf(403, {})).toBe("unavailable");
+    expect(await kindOf(200, {})).toBe("unavailable");
   });
 });
