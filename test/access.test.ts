@@ -5,6 +5,7 @@ import { migrate } from "../src/db/migrate.js";
 import { PgStore } from "../src/db/pg-store.js";
 import { Sealer } from "../src/db/seal.js";
 import { MessagingService } from "../src/messages/service.js";
+import type { HubConfig } from "../src/providers/config.js";
 import { AccessChecker } from "../src/projects/access.js";
 import { ProjectAdminService } from "../src/projects/admin.js";
 import { JoinService } from "../src/projects/join.js";
@@ -22,6 +23,7 @@ function suite(name: string, makeStore: MakeStore) {
     let store: Awaited<ReturnType<MakeStore>>;
     let clock: Date;
     let repo: Record<string, RepoInfo | "error" | "401">;
+    let config: HubConfig;
     let seenTokens: string[];
     /** Runs while the code host is being asked about a repo. */
     let onLookup: (() => Promise<void>) | undefined;
@@ -43,7 +45,7 @@ function suite(name: string, makeStore: MakeStore) {
       seenTokens = [];
       onLookup = undefined;
       refreshes = 0;
-      const config = enterpriseConfig();
+      config = enterpriseConfig();
       const registry = new ProviderRegistry(config.instances);
       const mk = async (login: string, expiresAt?: Date): Promise<User> => {
         const u = store.createUser ? await store.createUser(login, clock) : { id: `u-${login}`, login };
@@ -196,6 +198,25 @@ function suite(name: string, makeStore: MakeStore) {
       const p = await store.getProjectByKey("github:101");
       expect(p?.projectId).toBe("github.com/acme/store");
       expect(p?.aliases).toEqual(["github.com/acme/shop", "github.com/acme/store"]);
+    });
+
+    it("removes members once the operator's allowlist no longer has the repo, or a rename takes it out", async () => {
+      const a = await join(alice);
+      at(16);
+      config.allowlist = ["github.com/acme/*"];
+      expect(await checker.sweep()).toEqual({ kept: 1, revoked: 0, retry: 0 });
+
+      at(16);
+      repo.alice = shop("admin", { path: "elsewhere/shop" });
+      expect(await checker.sweep()).toEqual({ kept: 0, revoked: 1, retry: 0 });
+      await expect(msgs.agent(alice, a)).rejects.toMatchObject({ code: "ACCESS_REVOKED" });
+
+      repo.alice = shop("admin");
+      const again = await join(alice);
+      at(16);
+      config.allowlist = ["github.com/other/*"];
+      expect(await checker.sweep()).toEqual({ kept: 0, revoked: 1, retry: 0 });
+      await expect(msgs.agent(alice, again)).rejects.toMatchObject({ code: "ACCESS_REVOKED" });
     });
 
     it("keeps a settings change an admin makes while a rename is being picked up", async () => {

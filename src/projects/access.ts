@@ -5,7 +5,7 @@ import type { CodeHostTokens } from "../providers/tokens.js";
 import type { ProviderInstance, RepoInfo } from "../providers/types.js";
 import { codeHostToken, JoinError } from "./join.js";
 import { isInvited, type UsernamesOn } from "./invites.js";
-import { decideJoin } from "./policy.js";
+import { allowlisted, decideJoin } from "./policy.js";
 import type { Membership, Project, Store } from "./store.js";
 
 /** How often each active membership is checked against the code host again. */
@@ -102,6 +102,8 @@ export class AccessChecker {
       await store.deleteMembership(m.userId, m.projectKey);
       return "revoked";
     }
+    // The allowlist changed, or the repo moved out of it.
+    if (!allowlisted(updated.projectId, this.deps.config.allowlist)) return this.revoke(m, updated, "not on the hub's allowlist");
     const login = await this.deps.loginOf(m.userId);
     const invited = login ? await isInvited(store, project.key, instance.id, { id: m.userId, login }, this.deps.usernamesOn) : false;
     const decision = decideJoin({ access: repo.access, project: updated, invited, existing: m });
