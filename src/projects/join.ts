@@ -280,27 +280,22 @@ export class JoinService {
 
   private async upsertProject(instance: ProviderInstance, repo: RepoInfo, projectId: string): Promise<Project> {
     const key = `${instance.id}:${repo.externalId}`;
-    const existing = await this.deps.store.getProjectByKey(key);
-    const project: Project = existing
-      ? {
-          ...existing,
-          projectId,
-          isPublic: repo.isPublic,
-          aliases: existing.aliases.includes(projectId) ? existing.aliases : [...existing.aliases, projectId],
-        }
-      : {
-          key,
-          projectId,
-          instanceId: instance.id,
-          externalId: repo.externalId,
-          aliases: [projectId],
-          isPublic: repo.isPublic,
-          membershipMode: "auto",
-          minAccess: "write",
-          createdAt: this.now(),
-        };
+    const existing = await this.deps.store.updateProjectRepo(key, projectId, repo.isPublic);
+    if (existing) return existing;
+    const project: Project = {
+      key,
+      projectId,
+      instanceId: instance.id,
+      externalId: repo.externalId,
+      aliases: [projectId],
+      isPublic: repo.isPublic,
+      membershipMode: "auto",
+      minAccess: "write",
+      createdAt: this.now(),
+    };
     await this.deps.store.upsertProject(project);
-    return project;
+    // Again, so a renamed repo's project lets go of this path.
+    return (await this.deps.store.updateProjectRepo(key, projectId, repo.isPublic)) ?? project;
   }
 }
 

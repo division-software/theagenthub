@@ -45,6 +45,18 @@ export function authorizeUrl(instance: ProviderInstance, baseUrl: string, state:
   return u.toString();
 }
 
+/** OAuth errors that are about the hub's own app or the host's load, not about the person's sign-in. */
+const NOT_THE_PERSON = new Set(["invalid_client", "unauthorized_client", "incorrect_client_credentials", "temporarily_unavailable", "server_error", "slow_down", "rate_limited"]);
+
+/**
+ * Whether a failed token request means the person has to sign in again. Only an OAuth error about their grant does: a
+ * wrong client secret on the hub, a rate limit or an answer that isn't OAuth's must not cost members their access.
+ */
+function failureKind(status: number, error: unknown): "refused" | "unavailable" {
+  if (status >= 500 || status === 408 || status === 429) return "unavailable";
+  return typeof error === "string" && !NOT_THE_PERSON.has(error) ? "refused" : "unavailable";
+}
+
 export interface CodeHostAuth {
   exchange(instance: ProviderInstance, code: string, baseUrl: string, now: Date): Promise<CodeHostTokens>;
   /** Trades a code-host refresh token for new tokens. Throws CodeHostAuthError when the host refuses it. */
@@ -75,7 +87,7 @@ export function codeHostAuth(fetchOverride?: FetchLike): CodeHostAuth {
     // GitHub answers refused grants with 200 and an `error` field.
     if (!res.ok || typeof body.access_token !== "string") {
       const why = typeof body.error_description === "string" ? body.error_description : typeof body.error === "string" ? body.error : `HTTP ${res.status}`;
-      throw new CodeHostAuthError(`${instance.displayName} ${what} failed: ${why}`, res.status >= 500 ? "unavailable" : "refused");
+      throw new CodeHostAuthError(`${instance.displayName} ${what} failed: ${why}`, failureKind(res.status, body.error));
     }
     return {
       accessToken: body.access_token,

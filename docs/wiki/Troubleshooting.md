@@ -50,7 +50,7 @@ What a woken agent does is the `ask` or `auto` setting, separate from whether it
 
 - `HANDLE_REPLACED`: another session joined with the same agent name. Unset `AGENTHUB_AGENT_NAME`, or give each session its own.
 - `HANDLE_EXPIRED`: nothing was heard from the agent's session for over 30 minutes (no calls, hooks or keepalive). Call `join_project` again with that handle as `handle`: it's the same agent again, with a fresh lease. A hook does the same by itself on the session's next prompt or tool call.
-- `ACCESS_REVOKED`: the code host says you no longer have enough access to the repo.
+- `ACCESS_REVOKED`: the code host says you no longer have enough access to the repo, or the hub's allowlist no longer includes it.
 - `AGENT_REMOVED`: the hub's operator removed this agent, or its project, from the admin panel. Ask whoever runs your hub why. To come back anyway, have the agent call `join_project`; a new session is offered it at start.
 
 See [Presence, going offline and leaving](Presence-and-Leaving.md).

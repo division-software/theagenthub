@@ -16,7 +16,8 @@ const t0 = new Date("2026-11-11T12:00:00Z");
 
 type Both = Store & AuthStore;
 
-function contract(name: string, make: () => Promise<Both>) {
+/** `old` stores an invite the way hubs did before invites kept the exact username. */
+function contract(name: string, make: () => Promise<Both>, old: (projectKey: string, login: string) => Promise<unknown>) {
   describe(`store contract: ${name}`, () => {
     let s: Both;
     beforeAll(async () => {
@@ -328,6 +329,29 @@ function contract(name: string, make: () => Promise<Both>) {
       expect((await s.listProjects()).map((x) => x.projectId)).toContain("github.com/acme/store");
     });
 
+    it("follows a repo's path and visibility without touching the project's settings, and settings without touching the repo", async () => {
+      const p = { key: "github:120", projectId: "github.com/acme/one", instanceId: "github", externalId: "120", aliases: ["github.com/acme/one"], isPublic: true, membershipMode: "auto" as const, minAccess: "write" as const, createdAt: t0 };
+      await s.upsertProject(p);
+      expect(await s.updateProjectSettings(p.key, { membershipMode: "approval" })).toMatchObject({ membershipMode: "approval", minAccess: "write" });
+      expect(await s.updateProjectRepo(p.key, "github.com/acme/uno", false)).toMatchObject({ projectId: "github.com/acme/uno", aliases: ["github.com/acme/one", "github.com/acme/uno"], isPublic: false, membershipMode: "approval" });
+      expect(await s.updateProjectSettings(p.key, { minAccess: "read" })).toMatchObject({ projectId: "github.com/acme/uno", isPublic: false, membershipMode: "approval", minAccess: "read" });
+      expect(await s.getProjectByKey(p.key)).toEqual({ ...p, projectId: "github.com/acme/uno", aliases: ["github.com/acme/one", "github.com/acme/uno"], isPublic: false, membershipMode: "approval", minAccess: "read" });
+      expect(await s.updateProjectRepo("github:none", "github.com/acme/none", false)).toBeUndefined();
+      expect(await s.updateProjectSettings("github:none", { minAccess: "read" })).toBeUndefined();
+    });
+
+    it("gives a path to the repo that has it now, not the one that had it before", async () => {
+      const p = { key: "github:121", projectId: "github.com/acme/reused", instanceId: "github", externalId: "121", aliases: ["github.com/acme/reused"], isPublic: false, membershipMode: "auto" as const, minAccess: "write" as const, createdAt: t0 };
+      await s.upsertProject(p);
+      await s.updateProjectRepo(p.key, "github.com/acme/moved", false);
+      // Two projects with one alias, as hubs stored it before paths were released: the one that's there now wins.
+      await s.upsertProject({ ...p, key: "github:122", externalId: "122", createdAt: new Date(t0.getTime() + 1000) });
+      expect((await s.getProjectByAlias("github.com/acme/reused"))?.key).toBe("github:122");
+      await s.updateProjectRepo("github:122", "github.com/acme/reused", false);
+      expect((await s.getProjectByKey(p.key))?.aliases).toEqual(["github.com/acme/moved"]);
+      expect((await s.getProjectByAlias("github.com/acme/moved"))?.key).toBe(p.key);
+    });
+
     it("stores memberships and invites", async () => {
       const u = await s.createUser("dave", t0);
       await s.putMembership({ userId: u.id, projectKey: "github:101", role: "member", source: "repo-access", status: "pending", checkedAt: t0 });
@@ -341,6 +365,18 @@ function contract(name: string, make: () => Promise<Both>) {
       expect((await s.listInvites("github:101")).sort()).toEqual(["carol", "dave"]);
       await s.deleteInvite("github:101", "carol");
       expect(await s.listInvites("github:101")).toEqual(["dave"]);
+      // Not one from before exact matching: those are told apart, and inviting the name again makes it exact.
+      expect(await s.hasOldInvite("github:101", "dave")).toBe(false);
+      await old("github:101", "jane-doe");
+      expect(await s.hasInvite("github:101", "jane-doe")).toBe(true);
+      expect(await s.hasOldInvite("github:101", "jane-doe")).toBe(true);
+      expect((await s.listInvites("github:101")).sort()).toEqual(["dave", "jane-doe"]);
+      await s.addInvite("github:101", "jane-doe");
+      expect(await s.hasOldInvite("github:101", "jane-doe")).toBe(false);
+      await old("github:101", "sam");
+      await s.deleteInvite("github:101", "sam");
+      expect(await s.hasInvite("github:101", "sam")).toBe(false);
+      await s.deleteInvite("github:101", "jane-doe");
       const e = await s.createUser("pending-pat", t0);
       await s.putMembership({ userId: e.id, projectKey: "github:101", role: "member", source: "repo-access", status: "pending", checkedAt: t0 });
       const all = await s.listProjectMemberships("github:101");
@@ -567,6 +603,40 @@ function contract(name: string, make: () => Promise<Both>) {
       expect((await s.getRefreshToken("r1"))?.revoked).toBe(true);
     });
 
+    it("renews a sign-in, but never after it was revoked", async () => {
+      const at = (ms: number) => new Date(t0.getTime() + ms);
+      const base = { userId: "u", clientId: "c", scope: "agenthub", resource: "renew", familyId: "fam_renew", expiresAt: at(3600e3) };
+      const next = (n: string) => ({ access: { ...base, tokenHash: `ra${n}` }, refresh: { ...base, tokenHash: `rr${n}`, revoked: false } });
+      await s.putRefreshToken({ ...base, tokenHash: "rr0", revoked: false });
+      expect(await s.renewTokens("rr0", at(1000), next("1").access, next("1").refresh)).toBe(true);
+      expect((await s.getRefreshToken("rr0"))?.rotatedAt?.toISOString()).toBe(at(1000).toISOString());
+      expect(await s.getAccessToken("ra1")).toMatchObject({ familyId: "fam_renew" });
+      // Within the grace window: it renews again, but the window doesn't start over.
+      expect(await s.renewTokens("rr0", at(2000), next("2").access, next("2").refresh)).toBe(true);
+      expect((await s.getRefreshToken("rr0"))?.rotatedAt?.toISOString()).toBe(at(1000).toISOString());
+      await s.revokeFamily("fam_renew");
+      expect(await s.renewTokens("rr0", at(3000), next("3").access, next("3").refresh)).toBe(false);
+      expect(await s.renewTokens("rr2", at(3000), next("3").access, next("3").refresh)).toBe(false);
+      expect(await s.getAccessToken("ra3")).toBeUndefined();
+      expect(await s.getRefreshToken("rr3")).toBeUndefined();
+      expect(await s.renewTokens("none", at(3000), next("3").access, next("3").refresh)).toBe(false);
+    });
+
+    it("leaves nothing of a sign-in that's revoked while it renews", async () => {
+      for (let i = 0; i < 25; i++) {
+        const base = { userId: "u", clientId: "c", scope: "agenthub", resource: `race${i}`, familyId: `fam_race${i}`, expiresAt: new Date(t0.getTime() + 3600e3) };
+        await s.putRefreshToken({ ...base, tokenHash: `race${i}-0`, revoked: false });
+        await Promise.all([
+          s.renewTokens(`race${i}-0`, t0, { ...base, tokenHash: `race${i}-a` }, { ...base, tokenHash: `race${i}-1`, revoked: false }),
+          s.renewTokens(`race${i}-0`, t0, { ...base, tokenHash: `race${i}-b` }, { ...base, tokenHash: `race${i}-2`, revoked: false }),
+          s.revokeFamily(base.familyId),
+        ]);
+        expect(await s.listGrants("u", base.resource, t0)).toEqual([]);
+        expect(await s.getAccessToken(`race${i}-a`)).toBeUndefined();
+        expect(await s.getAccessToken(`race${i}-b`)).toBeUndefined();
+      }
+    });
+
     it("lists a user's accounts on one code-host instance, with the usernames last seen", async () => {
       const u = await s.createUser("ident-user", t0);
       await s.linkIdentity(u.id, { instanceId: "github", providerUserId: "7", username: "Old-Name" });
@@ -606,11 +676,36 @@ function contract(name: string, make: () => Promise<Both>) {
       expect((await s.getDeviceGrantByUserCode("BCDF-GHJK"))?.status).toBe("approved");
       expect((await s.getDeviceGrantByCode("d1"))?.userId).toBe("u1");
     });
+
+    it("moves a device grant on one step at a time: a poll never undoes an answer, and an approval is used once", async () => {
+      const g = { clientId: "c1", scope: "agenthub", resource: "r", status: "pending" as const, intervalSec: 5, expiresAt: new Date(t0.getTime() + 60_000) };
+      await s.putDeviceGrant({ ...g, deviceCodeHash: "d2", userCode: "CCCC-CCCC" });
+      await s.putDeviceGrant({ ...g, deviceCodeHash: "d3", userCode: "DDDD-DDDD" });
+      expect(await s.useDeviceGrant("d2")).toBeUndefined(); // not answered yet
+      await s.pollDeviceGrant("d2", t0, 10);
+      expect(await s.getDeviceGrantByCode("d2")).toMatchObject({ status: "pending", lastPolledAt: t0, intervalSec: 10 });
+
+      expect(await s.answerDeviceGrant("d2", { status: "approved", userId: "u1" })).toBe(true);
+      expect(await s.answerDeviceGrant("d2", { status: "approved", userId: "u2" })).toBe(false);
+      expect(await s.answerDeviceGrant("d2", { status: "denied" })).toBe(false);
+      await s.pollDeviceGrant("d2", new Date(t0.getTime() + 1000), 15);
+      expect(await s.getDeviceGrantByCode("d2")).toMatchObject({ status: "approved", userId: "u1", intervalSec: 10 });
+      const used = await Promise.all([s.useDeviceGrant("d2"), s.useDeviceGrant("d2")]);
+      expect(used.filter(Boolean)).toHaveLength(1);
+      expect(used.find(Boolean)).toMatchObject({ userId: "u1", clientId: "c1", resource: "r" });
+      expect((await s.getDeviceGrantByCode("d2"))?.status).toBe("used");
+
+      expect(await s.answerDeviceGrant("d3", { status: "denied" })).toBe(true);
+      expect(await s.useDeviceGrant("d3")).toBeUndefined();
+      expect((await s.getDeviceGrantByCode("d3"))?.userId).toBeUndefined();
+      expect(await s.answerDeviceGrant("nope", { status: "denied" })).toBe(false);
+    });
   });
 }
 
+let memory: MemoryStore;
 contract("memory", async () => {
-  const projects = new MemoryStore();
+  const projects = (memory = new MemoryStore());
   const auth = new MemoryAuthStore();
   // Stitch the two in-memory stores into one object with both interfaces.
   return new Proxy(projects, {
@@ -623,7 +718,7 @@ contract("memory", async () => {
       return typeof v === "function" ? v.bind(target) : v;
     },
   }) as unknown as Both;
-});
+}, async (projectKey, login) => memory.addOldInvite(projectKey, login));
 
 const url = process.env.AGENTHUB_TEST_DATABASE_URL;
 let pool: pg.Pool | undefined;
@@ -631,10 +726,10 @@ if (url) {
   contract("postgres", async () => {
     pool = new pg.Pool({ connectionString: url });
     await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-    expect(await migrate(pool)).toEqual(["001_init.sql", "002_messaging.sql", "003_access_checks.sql", "004_bots.sql", "005_change_notify.sql", "006_last_active.sql", "007_machines.sql", "008_workers.sql", "009_directives.sql", "010_approvals.sql", "011_feedback.sql", "012_auto_start.sql", "013_worker_activity.sql", "014_admin_remove.sql", "015_project_notes.sql", "016_triggers.sql", "017_worker_trigger.sql", "018_feedback_dashboard.sql", "019_folder_sessions.sql", "020_launcher_exchange_blocks.sql", "021_worker_events.sql", "022_worker_events_notify.sql", "023_session_epoch.sql", "024_approval_withdrawn.sql"]);
+    expect(await migrate(pool)).toEqual(["001_init.sql", "002_messaging.sql", "003_access_checks.sql", "004_bots.sql", "005_change_notify.sql", "006_last_active.sql", "007_machines.sql", "008_workers.sql", "009_directives.sql", "010_approvals.sql", "011_feedback.sql", "012_auto_start.sql", "013_worker_activity.sql", "014_admin_remove.sql", "015_project_notes.sql", "016_triggers.sql", "017_worker_trigger.sql", "018_feedback_dashboard.sql", "019_folder_sessions.sql", "020_launcher_exchange_blocks.sql", "021_worker_events.sql", "022_worker_events_notify.sql", "023_session_epoch.sql", "024_approval_withdrawn.sql", "030_exact_invites.sql"]);
     expect(await migrate(pool)).toEqual([]); // idempotent
     return new PgStore(pool, new Sealer(KEY));
-  });
+  }, (projectKey, login) => pool!.query("INSERT INTO invites (project_key, login, exact) VALUES ($1, $2, false)", [projectKey, login]));
 
   describe("postgres specifics", () => {
     it("seals code-host tokens at rest", async () => {

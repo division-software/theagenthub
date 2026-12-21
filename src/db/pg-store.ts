@@ -160,7 +160,7 @@ export class PgStore implements Store, AuthStore {
   }
 
   async getProjectByAlias(projectId: string): Promise<Project | undefined> {
-    const r = await this.one("SELECT * FROM projects WHERE aliases @> ARRAY[$1]::text[] LIMIT 1", [projectId]);
+    const r = await this.one("SELECT * FROM projects WHERE aliases @> ARRAY[$1]::text[] ORDER BY (project_id = $1) DESC, created_at DESC LIMIT 1", [projectId]);
     return r && projectFromRow(r);
   }
 
@@ -177,6 +177,29 @@ export class PgStore implements Store, AuthStore {
          is_public = EXCLUDED.is_public, membership_mode = EXCLUDED.membership_mode, min_access = EXCLUDED.min_access`,
       [p.key, p.projectId, p.instanceId, p.externalId, p.aliases, p.isPublic, p.membershipMode, p.minAccess, p.createdAt],
     );
+  }
+
+  async updateProjectRepo(key: string, projectId: string, isPublic: boolean): Promise<Project | undefined> {
+    return this.tx(async (c) => {
+      const { rows } = await c.query(
+        `UPDATE projects SET project_id = $2, is_public = $3,
+           aliases = CASE WHEN aliases @> ARRAY[$2]::text[] THEN aliases ELSE array_append(aliases, $2::text) END
+         WHERE key = $1 RETURNING *`,
+        [key, projectId, isPublic],
+      );
+      if (!rows[0]) return undefined;
+      await c.query("UPDATE projects SET aliases = array_remove(aliases, $2::text) WHERE key <> $1 AND aliases @> ARRAY[$2]::text[]", [key, projectId]);
+      return projectFromRow(rows[0]);
+    });
+  }
+
+  async updateProjectSettings(key: string, change: Partial<Pick<Project, "membershipMode" | "minAccess">>): Promise<Project | undefined> {
+    const r = await this.one("UPDATE projects SET membership_mode = COALESCE($2, membership_mode), min_access = COALESCE($3, min_access) WHERE key = $1 RETURNING *", [
+      key,
+      change.membershipMode ?? null,
+      change.minAccess ?? null,
+    ]);
+    return r && projectFromRow(r);
   }
 
   async getMembership(userId: string, projectKey: string): Promise<Membership | undefined> {
@@ -197,6 +220,10 @@ export class PgStore implements Store, AuthStore {
     return !!(await this.one("SELECT 1 FROM invites WHERE project_key = $1 AND login = $2", [projectKey, login]));
   }
 
+  async hasOldInvite(projectKey: string, login: string): Promise<boolean> {
+    return !!(await this.one("SELECT 1 FROM invites WHERE project_key = $1 AND login = $2 AND NOT exact", [projectKey, login]));
+  }
+
   async deleteMembership(userId: string, projectKey: string): Promise<void> {
     await this.pool.query("DELETE FROM memberships WHERE user_id = $1 AND project_key = $2", [userId, projectKey]);
   }
@@ -210,7 +237,7 @@ export class PgStore implements Store, AuthStore {
   }
 
   async addInvite(projectKey: string, login: string): Promise<void> {
-    await this.pool.query("INSERT INTO invites (project_key, login) VALUES ($1, $2) ON CONFLICT DO NOTHING", [projectKey, login]);
+    await this.pool.query("INSERT INTO invites (project_key, login, exact) VALUES ($1, $2, true) ON CONFLICT (project_key, login) DO UPDATE SET exact = true", [projectKey, login]);
   }
 
   async deleteInvite(projectKey: string, login: string): Promise<void> {
@@ -941,8 +968,8 @@ export class PgStore implements Store, AuthStore {
     );
   }
 
-  async putAccessToken(t: AccessToken): Promise<void> {
-    await this.pool.query(
+  async putAccessToken(t: AccessToken, db: Pool | PoolClient = this.pool): Promise<void> {
+    await db.query(
       "INSERT INTO access_tokens (token_hash, user_id, client_id, scope, resource, family_id, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
       [t.tokenHash, t.userId, t.clientId, t.scope, t.resource, t.familyId, t.expiresAt],
     );
@@ -963,13 +990,29 @@ export class PgStore implements Store, AuthStore {
     );
   }
 
-  async putRefreshToken(t: RefreshToken): Promise<void> {
-    await this.pool.query(
+  async putRefreshToken(t: RefreshToken, db: Pool | PoolClient = this.pool): Promise<void> {
+    await db.query(
       `INSERT INTO refresh_tokens (token_hash, user_id, client_id, scope, resource, family_id, expires_at, rotated_at, revoked)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (token_hash) DO UPDATE SET rotated_at = EXCLUDED.rotated_at, revoked = EXCLUDED.revoked`,
       [t.tokenHash, t.userId, t.clientId, t.scope, t.resource, t.familyId, t.expiresAt, t.rotatedAt ?? null, t.revoked],
     );
+  }
+
+  async renewTokens(tokenHash: string, at: Date, access: AccessToken, refresh: RefreshToken): Promise<boolean> {
+    return this.tx(async (c) => {
+      await this.lockFamily(c, refresh.familyId);
+      const rotated = await c.query("UPDATE refresh_tokens SET rotated_at = COALESCE(rotated_at, $2) WHERE token_hash = $1 AND NOT revoked", [tokenHash, at]);
+      if (!rotated.rowCount) return false;
+      await this.putAccessToken(access, c);
+      await this.putRefreshToken(refresh, c);
+      return true;
+    });
+  }
+
+  /** One renewal or revocation of a token family at a time, so a renewal can't add tokens a revocation doesn't see. */
+  private async lockFamily(c: PoolClient, familyId: string): Promise<void> {
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`token-family:${familyId}`]);
   }
 
   async getRefreshToken(tokenHash: string): Promise<RefreshToken | undefined> {
@@ -1028,8 +1071,11 @@ export class PgStore implements Store, AuthStore {
   }
 
   async revokeFamily(familyId: string): Promise<void> {
-    await this.pool.query("DELETE FROM access_tokens WHERE family_id = $1", [familyId]);
-    await this.pool.query("UPDATE refresh_tokens SET revoked = true WHERE family_id = $1", [familyId]);
+    await this.tx(async (c) => {
+      await this.lockFamily(c, familyId);
+      await c.query("DELETE FROM access_tokens WHERE family_id = $1", [familyId]);
+      await c.query("UPDATE refresh_tokens SET revoked = true WHERE family_id = $1", [familyId]);
+    });
   }
 
   async putDeviceGrant(g: DeviceGrant): Promise<void> {
@@ -1040,6 +1086,24 @@ export class PgStore implements Store, AuthStore {
          interval_sec = EXCLUDED.interval_sec, last_polled_at = EXCLUDED.last_polled_at`,
       [g.deviceCodeHash, g.userCode, g.clientId, g.scope, g.resource, g.status, g.userId ?? null, g.intervalSec, g.lastPolledAt ?? null, g.expiresAt],
     );
+  }
+
+  async answerDeviceGrant(deviceCodeHash: string, answer: { status: "approved"; userId: string } | { status: "denied" }): Promise<boolean> {
+    const r = await this.pool.query("UPDATE device_grants SET status = $2, user_id = $3 WHERE device_code_hash = $1 AND status = 'pending'", [
+      deviceCodeHash,
+      answer.status,
+      answer.status === "approved" ? answer.userId : null,
+    ]);
+    return !!r.rowCount;
+  }
+
+  async pollDeviceGrant(deviceCodeHash: string, at: Date, intervalSec: number): Promise<void> {
+    await this.pool.query("UPDATE device_grants SET last_polled_at = $2, interval_sec = $3 WHERE device_code_hash = $1 AND status = 'pending'", [deviceCodeHash, at, intervalSec]);
+  }
+
+  async useDeviceGrant(deviceCodeHash: string): Promise<DeviceGrant | undefined> {
+    const r = await this.one("UPDATE device_grants SET status = 'used' WHERE device_code_hash = $1 AND status = 'approved' RETURNING *", [deviceCodeHash]);
+    return r && deviceFromRow(r);
   }
 
   async getDeviceGrantByCode(deviceCodeHash: string): Promise<DeviceGrant | undefined> {

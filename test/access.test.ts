@@ -5,7 +5,9 @@ import { migrate } from "../src/db/migrate.js";
 import { PgStore } from "../src/db/pg-store.js";
 import { Sealer } from "../src/db/seal.js";
 import { MessagingService } from "../src/messages/service.js";
+import type { HubConfig } from "../src/providers/config.js";
 import { AccessChecker } from "../src/projects/access.js";
+import { ProjectAdminService } from "../src/projects/admin.js";
 import { JoinService } from "../src/projects/join.js";
 import { MemoryStore, type Store, type User } from "../src/projects/store.js";
 import { CodeHostError, type CodeHostClient } from "../src/providers/clients.js";
@@ -21,7 +23,10 @@ function suite(name: string, makeStore: MakeStore) {
     let store: Awaited<ReturnType<MakeStore>>;
     let clock: Date;
     let repo: Record<string, RepoInfo | "error" | "401">;
+    let config: HubConfig;
     let seenTokens: string[];
+    /** Runs while the code host is being asked about a repo. */
+    let onLookup: (() => Promise<void>) | undefined;
     let refreshes: number;
     let refreshResult: () => Promise<{ accessToken: string; refreshToken?: string; expiresAt?: Date }>;
     let joins: JoinService;
@@ -38,8 +43,9 @@ function suite(name: string, makeStore: MakeStore) {
       store = await makeStore();
       clock = new Date("2026-11-11T12:00:00Z");
       seenTokens = [];
+      onLookup = undefined;
       refreshes = 0;
-      const config = enterpriseConfig();
+      config = enterpriseConfig();
       const registry = new ProviderRegistry(config.instances);
       const mk = async (login: string, expiresAt?: Date): Promise<User> => {
         const u = store.createUser ? await store.createUser(login, clock) : { id: `u-${login}`, login };
@@ -53,6 +59,7 @@ function suite(name: string, makeStore: MakeStore) {
       const client: CodeHostClient = {
         async getRepo(token) {
           seenTokens.push(token);
+          await onLookup?.();
           const r = repo[who(token)];
           if (r === "error") throw new CodeHostError("github", 502, "bad gateway");
           if (r === "401") throw new CodeHostError("github", 401, "revoked");
@@ -163,6 +170,24 @@ function suite(name: string, makeStore: MakeStore) {
       expect(await checker.sweep()).toEqual({ kept: 1, revoked: 0, retry: 0 });
     });
 
+    it("keeps a member whose token refresh failed for the hub's own reasons, and removes one whose sign-in the host refused", async () => {
+      await join(alice);
+      const expire = () => store.putLinkedAccount({ userId: alice.id, instanceId: "github", providerUserId: "alice", accessToken: "old-alice", refreshToken: "ref-alice", expiresAt: clock });
+      const answer = (status: number, body: unknown) => {
+        const host = codeHostAuth(async () => ({ status, ok: status < 400, json: async () => body }));
+        refreshResult = () => host.refresh(new ProviderRegistry(enterpriseConfig().instances).get("github")!, "ref-alice", clock) as Promise<{ accessToken: string }>;
+      };
+      for (const [status, body] of [[429, { error: "invalid_grant" }], [200, { error: "incorrect_client_credentials" }], [401, { error: "invalid_client" }]] as const) {
+        at(16);
+        await expire();
+        answer(status, body);
+        expect(await checker.sweep()).toEqual({ kept: 0, revoked: 0, retry: 1 });
+      }
+      at(16);
+      answer(200, { error: "bad_refresh_token" });
+      expect(await checker.sweep()).toEqual({ kept: 0, revoked: 1, retry: 0 });
+    });
+
     it("follows renames and drops repos that now belong to someone else", async () => {
       await join(alice);
       await join(bob);
@@ -173,6 +198,43 @@ function suite(name: string, makeStore: MakeStore) {
       const p = await store.getProjectByKey("github:101");
       expect(p?.projectId).toBe("github.com/acme/store");
       expect(p?.aliases).toEqual(["github.com/acme/shop", "github.com/acme/store"]);
+    });
+
+    it("removes members once the operator's allowlist no longer has the repo, or a rename takes it out", async () => {
+      const a = await join(alice);
+      at(16);
+      config.allowlist = ["github.com/acme/*"];
+      expect(await checker.sweep()).toEqual({ kept: 1, revoked: 0, retry: 0 });
+
+      at(16);
+      repo.alice = shop("admin", { path: "elsewhere/shop" });
+      expect(await checker.sweep()).toEqual({ kept: 0, revoked: 1, retry: 0 });
+      await expect(msgs.agent(alice, a)).rejects.toMatchObject({ code: "ACCESS_REVOKED" });
+
+      repo.alice = shop("admin");
+      const again = await join(alice);
+      at(16);
+      config.allowlist = ["github.com/other/*"];
+      expect(await checker.sweep()).toEqual({ kept: 0, revoked: 1, retry: 0 });
+      await expect(msgs.agent(alice, again)).rejects.toMatchObject({ code: "ACCESS_REVOKED" });
+    });
+
+    it("keeps a settings change an admin makes while a rename is being picked up", async () => {
+      const agent = (await store.getAgentByHandle(await join(alice)))!;
+      at(16);
+      repo.alice = shop("admin", { path: "acme/store" });
+      onLookup = async () => void (await new ProjectAdminService({ store }).settings(agent, { membershipMode: "approval" }));
+      expect(await checker.sweep()).toEqual({ kept: 1, revoked: 0, retry: 0 });
+      expect(await store.getProjectByKey("github:101")).toMatchObject({ projectId: "github.com/acme/store", membershipMode: "approval" });
+    });
+
+    it("doesn't bring back a project the operator removed during a check", async () => {
+      await join(alice);
+      at(16);
+      onLookup = async () => void (await store.removeProject("github:101"));
+      expect(await checker.sweep()).toEqual({ kept: 0, revoked: 1, retry: 0 });
+      expect(await store.getProjectByKey("github:101")).toBeUndefined();
+      expect(await store.getMembership(alice.id, "github:101")).toBeUndefined();
     });
   });
 }
@@ -228,5 +290,19 @@ describe("code-host token refresh requests", () => {
   it("treats GitHub's 200-with-error as refused and 5xx as unavailable", async () => {
     await expect(capture(200, { error: "bad_refresh_token" }).auth.refresh(registry.get("acme-ghes")!, "r", now)).rejects.toMatchObject({ kind: "refused" });
     await expect(capture(503, {}).auth.refresh(registry.get("acme-ghes")!, "r", now)).rejects.toMatchObject({ kind: "unavailable" });
+  });
+
+  it("blames the person's sign-in only when the host's OAuth error is about it", async () => {
+    const kindOf = (status: number, body: unknown) => capture(status, body).auth.refresh(registry.get("acme-ghes")!, "r", now).then(() => "ok", (e: { kind: string }) => e.kind);
+    expect(await kindOf(400, { error: "invalid_grant" })).toBe("refused");
+    expect(await kindOf(400, { error: "something_new" })).toBe("refused"); // unknown: don't keep access on a guess
+    // The hub's own credentials, or the host asking to slow down.
+    expect(await kindOf(200, { error: "incorrect_client_credentials" })).toBe("unavailable");
+    expect(await kindOf(401, { error: "invalid_client" })).toBe("unavailable");
+    expect(await kindOf(400, { error: "unauthorized_client" })).toBe("unavailable");
+    expect(await kindOf(429, { error: "invalid_grant" })).toBe("unavailable");
+    // No OAuth answer at all, such as a proxy's or a firewall's page.
+    expect(await kindOf(403, {})).toBe("unavailable");
+    expect(await kindOf(200, {})).toBe("unavailable");
   });
 });

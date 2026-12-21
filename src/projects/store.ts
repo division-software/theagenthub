@@ -341,14 +341,26 @@ export interface Store {
   listLinkedAccounts(userId: string): Promise<LinkedAccount[]>;
 
   getProjectByKey(key: string): Promise<Project | undefined>;
+  /** The project at a path, or once there. When a new repo took over a renamed one's path, the one there now. */
   getProjectByAlias(projectId: string): Promise<Project | undefined>;
+  /** Writes the whole project. For a project that exists, use the two updates below: each leaves the other's fields alone. */
   upsertProject(p: Project): Promise<void>;
+  /**
+   * Records where the code host says the repo is now and whether it's public. The path becomes this project's alone:
+   * another one that had it was renamed or deleted. Undefined when there's no such project.
+   */
+  updateProjectRepo(key: string, projectId: string, isPublic: boolean): Promise<Project | undefined>;
+  /** Changes who may join. Undefined when there's no such project. */
+  updateProjectSettings(key: string, change: Partial<Pick<Project, "membershipMode" | "minAccess">>): Promise<Project | undefined>;
   /** Every project on the hub, oldest first. For the operator's admin panel. */
   listProjects(): Promise<Project[]>;
 
   getMembership(userId: string, projectKey: string): Promise<Membership | undefined>;
   putMembership(m: Membership): Promise<void>;
   hasInvite(projectKey: string, login: string): Promise<boolean>;
+  /** The same, only for an invite from before invites kept the exact username (see `isInvited`). */
+  hasOldInvite(projectKey: string, login: string): Promise<boolean>;
+  /** Stores the exact username; one stored before exact matching becomes exact. */
   addInvite(projectKey: string, login: string): Promise<void>;
   deleteInvite(projectKey: string, login: string): Promise<void>;
   listInvites(projectKey: string): Promise<string[]>;
@@ -545,6 +557,8 @@ export class MemoryStore implements Store {
   projects = new Map<string, Project>();
   memberships = new Map<string, Membership>();
   invites = new Set<string>();
+  /** The keys of `invites` from before they kept the exact username. */
+  private oldInvites = new Set<string>();
   agents = new Map<string, Agent>();
   machines = new Map<string, Machine>();
   workers = new Map<string, Worker>();
@@ -569,9 +583,16 @@ export class MemoryStore implements Store {
   }
   async addInvite(projectKey: string, login: string) {
     this.invites.add(`${projectKey}|${login}`);
+    this.oldInvites.delete(`${projectKey}|${login}`);
+  }
+  /** An invite as hubs stored it before exact matching, for tests. */
+  addOldInvite(projectKey: string, login: string) {
+    this.invites.add(`${projectKey}|${login}`);
+    this.oldInvites.add(`${projectKey}|${login}`);
   }
   async deleteInvite(projectKey: string, login: string) {
     this.invites.delete(`${projectKey}|${login}`);
+    this.oldInvites.delete(`${projectKey}|${login}`);
   }
   async listInvites(projectKey: string) {
     return [...this.invites].filter((k) => k.startsWith(`${projectKey}|`)).map((k) => k.slice(projectKey.length + 1));
@@ -593,11 +614,26 @@ export class MemoryStore implements Store {
     return this.projects.get(key);
   }
   async getProjectByAlias(projectId: string) {
-    for (const p of this.projects.values()) if (p.aliases.includes(projectId)) return p;
-    return undefined;
+    const now = (p: Project) => (p.projectId === projectId ? 1 : 0);
+    return [...this.projects.values()].filter((p) => p.aliases.includes(projectId)).sort((a, b) => now(b) - now(a) || b.createdAt.getTime() - a.createdAt.getTime())[0];
   }
   async upsertProject(p: Project) {
     this.projects.set(p.key, { ...p, aliases: [...p.aliases] });
+  }
+  async updateProjectRepo(key: string, projectId: string, isPublic: boolean) {
+    const p = this.projects.get(key);
+    if (!p) return undefined;
+    for (const [k, o] of this.projects) if (k !== key && o.aliases.includes(projectId)) this.projects.set(k, { ...o, aliases: o.aliases.filter((a) => a !== projectId) });
+    const next = { ...p, projectId, isPublic, aliases: p.aliases.includes(projectId) ? p.aliases : [...p.aliases, projectId] };
+    this.projects.set(key, next);
+    return next;
+  }
+  async updateProjectSettings(key: string, change: Partial<Pick<Project, "membershipMode" | "minAccess">>) {
+    const p = this.projects.get(key);
+    if (!p) return undefined;
+    const next = { ...p, membershipMode: change.membershipMode ?? p.membershipMode, minAccess: change.minAccess ?? p.minAccess };
+    this.projects.set(key, next);
+    return next;
   }
   async listProjects() {
     return [...this.projects.values()].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
@@ -610,6 +646,9 @@ export class MemoryStore implements Store {
   }
   async hasInvite(projectKey: string, login: string) {
     return this.invites.has(`${projectKey}|${login}`);
+  }
+  async hasOldInvite(projectKey: string, login: string) {
+    return this.oldInvites.has(`${projectKey}|${login}`);
   }
   async deleteMembership(userId: string, projectKey: string) {
     this.memberships.delete(`${userId}|${projectKey}`);
@@ -656,7 +695,7 @@ export class MemoryStore implements Store {
       this.agents.delete(`${a.userId}|${a.projectKey}|${a.name}`);
     }
     for (const [k, m] of this.memberships) if (m.projectKey === key) this.memberships.delete(k);
-    for (const k of this.invites) if (k.startsWith(`${key}|`)) this.invites.delete(k);
+    for (const set of [this.invites, this.oldInvites]) for (const k of set) if (k.startsWith(`${key}|`)) set.delete(k);
     for (const [id, m] of this.messages) if (m.projectKey === key) this.messages.delete(id);
     this.events = this.events.filter((e) => e.projectKey !== key);
     const finished = (id: string | undefined) => !id || ["stopped", "failed"].includes(this.workers.get(id)?.state ?? "stopped");
