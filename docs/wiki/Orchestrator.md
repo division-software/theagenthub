@@ -119,7 +119,7 @@ The hub keeps a worker's last 500 entries, each cut to one short line. `worker_s
 At `edit`, a Claude Code worker edits files in its worktree on its own, and runs commands that only read or change files there. Anything else that needs permission, such as running a program or a script, or touching files outside its worktree, it asks you about first:
 
 1. **You're asked.** The question goes to your orchestrator, and the worker shows `waiting_approval` until you answer.
-2. **Your orchestrator shows it to you.** `pending_approvals` lists each one: the tool, then exactly what would run, whole, then the worker's own description of it. Go by what would run, not by the description. A request too long to show whole is refused without asking.
+2. **Your orchestrator shows it to you.** `pending_approvals` lists each one: the tool, then exactly what would run, whole, then the worker's own description of it. Go by what would run, not by the description. Characters that would hide or reorder part of it are spelled out, like `\u202e`. A request too long to show whole is refused without asking.
 3. **You decide.** You tell your orchestrator `allow` or `deny`, and it answers with `answer_approval`. Allow lets that one action run. Deny refuses it, and the worker is told not to try another way.
 4. **No answer in 10 minutes means no.**
 

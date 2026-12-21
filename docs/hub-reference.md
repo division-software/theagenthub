@@ -43,7 +43,7 @@ Either way, after the code-host sign-in the hub shows a consent page and issues 
 **Credential.** It signs in with the device flow and `resource=<hub>/api/launcher`, which only the CLI's client may ask for. The resulting tokens work only on `/api/launcher/*`, and `/api/launcher/*` accepts nothing else.
 
 **Endpoints.**
-- `POST /api/launcher/register` takes the machine's name, OS, harnesses and origin remotes. It keeps only projects the person is an active member of, and returns a machine ID.
+- `POST /api/launcher/register` takes the machine's name, OS, harnesses and origin remotes. It keeps only projects the person is an active member of, and returns a machine ID. With `workers`, the workers the launcher has had, it marks the machine's others stopped and returns in `ended` those it counts as ended, which the launcher stops if they still run.
 - `GET /api/launcher/stream?machine=<id>` is a server-sent event stream. It opens with `hello`. Each ping re-checks the credential and renews the machine's last-seen time; a machine is online while seen within 90 seconds. One stream runs per machine, and a newer one replaces the older. It ends with `end` and a reason: `replaced`, `revoked`, `unauthorized`, `reconnect` (after an hour) or `shutdown`.
 - `POST /api/launcher/revoke` disconnects the launcher's own machine.
 - `POST /api/launcher/ack` acknowledges a command.
