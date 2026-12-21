@@ -6,7 +6,7 @@
  */
 import { commandHelp } from "./help.js";
 import { actSetting, wakeSetting } from "./wait.js";
-import { autoUpdateSetting, autojoinSetting, directivesSetting, projectKey, readSettings, writeSettings, type CliSettings, type WakeSetting } from "./settings.js";
+import { autoUpdateSetting, autojoinSetting, directivesSetting, projectKey, readSettings, settingsProblem, writeSettings, type CliSettings, type WakeSetting } from "./settings.js";
 
 export interface SettingsIO {
   env: NodeJS.ProcessEnv;
@@ -132,8 +132,16 @@ function usage(io: SettingsIO): number {
   return 2;
 }
 
+/** Says so when config.json can't be read: there's nothing to show, and a change would overwrite it. */
+function unreadable(io: SettingsIO): boolean {
+  const problem = settingsProblem(io.env);
+  if (problem) io.err(problem);
+  return problem !== undefined;
+}
+
 /** `agenthub settings [<name> [<value>]] [--project]`. Returns the exit code. */
 export function settingsCommand(argv: string[], io: SettingsIO): number {
+  if (unreadable(io)) return 1;
   const perProject = argv.includes("--project");
   const args = argv.filter((a) => a !== "--project");
   const key = io.origin ? projectKey(io.origin) : undefined;
@@ -217,6 +225,7 @@ export function legacySettings(old: "wake" | "autojoin" | "directives", argv: st
     io.err(commandHelp(old)!);
     return 2;
   }
+  if (unreadable(io)) return 1;
   const key = io.origin ? projectKey(io.origin) : undefined;
   if (value !== undefined && perProject && !key) {
     io.err("Not in a git repo with an origin remote; run it in the repo, or leave out --project.");

@@ -1,6 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRemote } from "../providers/registry.js";
+import { writeFileAtomic } from "./files.js";
 import { configDir } from "./paths.js";
 
 export interface CliSettings {
@@ -27,24 +28,61 @@ export interface CliSettings {
    * This machine's limits for `agenthub launcher` workers. `allow_folders`: workers may run in any folder the
    * orchestrator names, not only in a worktree (`agenthub settings folder-sessions`).
    */
-  launch?: { allow_edit?: boolean; max_workers?: number; workspace?: string; share_activity?: boolean; allow_folders?: boolean };
+  launch?: { allow_edit?: boolean; max_workers?: number; workspace?: string; share_activity?: boolean; allow_folders?: boolean; remote_control?: boolean };
 }
 
 export type WakeSetting = "on" | "off" | "all";
 export type ActSetting = "auto" | "ask";
 
-export function readSettings(env: NodeJS.ProcessEnv = process.env): CliSettings {
+/**
+ * What applies while config.json can't be read: it may have turned any of these off, so nothing acts by itself until
+ * it's fixed (`settingsProblem` tells the user).
+ */
+const UNREADABLE: CliSettings = {
+  wake: "off",
+  wake_act: "ask",
+  autojoin: "off",
+  directives: "off",
+  auto_update: "off",
+  launch: { allow_edit: false, share_activity: false, allow_folders: false, remote_control: false },
+};
+
+function loadSettings(env: NodeJS.ProcessEnv): { settings: CliSettings; problem?: string } {
+  const file = join(configDir(env), "config.json");
+  let text: string;
   try {
-    return JSON.parse(readFileSync(join(configDir(env), "config.json"), "utf8")) as CliSettings;
-  } catch {
-    return {};
+    text = readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { settings: {} };
+    return { settings: UNREADABLE, problem: `${file} can't be read (${(err as Error).message})` };
+  }
+  try {
+    // Some Windows editors start a file with a byte-order mark.
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, "")) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return { settings: parsed as CliSettings };
+    return { settings: UNREADABLE, problem: `${file} isn't valid JSON: it should hold one object, { ... }` };
+  } catch (err) {
+    return { settings: UNREADABLE, problem: `${file} isn't valid JSON (${(err as Error).message})` };
   }
 }
 
+export function readSettings(env: NodeJS.ProcessEnv = process.env): CliSettings {
+  return loadSettings(env).settings;
+}
+
+/** What's wrong with config.json, or undefined when it's fine or not there. */
+export function settingsProblem(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const { problem } = loadSettings(env);
+  return problem && `${problem}. Fix the file, or delete it to start over; until then waking, directives, auto-join and auto-update are off.`;
+}
+
+/** Throws, and leaves the file alone, when the one there can't be read: writing would lose what it holds. */
 export function writeSettings(s: CliSettings, env: NodeJS.ProcessEnv = process.env): void {
+  const problem = settingsProblem(env);
+  if (problem) throw new Error(problem);
   const dir = configDir(env);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(dir, "config.json"), JSON.stringify(s, null, 2) + "\n");
+  writeFileAtomic(join(dir, "config.json"), JSON.stringify(s, null, 2) + "\n");
 }
 
 /**

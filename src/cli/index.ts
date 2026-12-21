@@ -5,7 +5,7 @@ import { HARNESSES, USER_SCOPE_ONLY, hookFile, installHooks, uninstallHooks, typ
 import { login } from "./login.js";
 import { notifyHook, type NotifyEvent, type NotifyFormat } from "./notify.js";
 import { commandHelp, overview } from "./help.js";
-import { hubUrl, readSettings, writeSettings } from "./settings.js";
+import { hubUrl, readSettings, settingsProblem, writeSettings } from "./settings.js";
 
 /** Set by the single-binary build; from package.json otherwise. */
 declare const AGENTHUB_VERSION: string | undefined;
@@ -133,6 +133,14 @@ async function main(argv: string[]): Promise<number> {
       /* stay quiet */
     }
     return 0;
+  }
+
+  // A broken config.json: the hooks above say so at session start, `settings` by itself.
+  if (cmd !== "wait" && cmd !== "settings" && commandHelp(cmd)) {
+    const problem = settingsProblem();
+    if (problem) console.error(problem);
+    // Its last step saves the hub there, so don't start a sign-in that can't finish.
+    if (problem && cmd === "login") return 1;
   }
 
   if (cmd === "watch") {

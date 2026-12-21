@@ -9,7 +9,7 @@ import { rememberCheckout, repoRoot } from "./checkouts.js";
 import type { CredentialStore } from "./credentials.js";
 import { cacheDir } from "./paths.js";
 import { accessToken, type Fetch } from "./session.js";
-import { autojoinSetting, autoUpdateSetting, hubUrl } from "./settings.js";
+import { autojoinSetting, autoUpdateSetting, hubUrl, settingsProblem } from "./settings.js";
 import { autoUpdate, updateNotice, type CheckDeps } from "./update.js";
 import { kimiWakeable, startKimiWaiter } from "./kimi.js";
 import { parentChain, stopKeepalive, type KeepaliveTarget } from "./keepalive.js";
@@ -120,7 +120,8 @@ export async function notifyHook(opts: NotifyOptions, deps: NotifyDeps): Promise
     const update = deps.version ? versionLine(event, deps.version, deps) : Promise.resolve("");
     const [text, notice] = await Promise.all([run(opts, event, deps).catch(() => ""), update.catch(() => "")]);
     if (typeof text === "object") return text;
-    return { stdout: render(opts.format, event, [text, notice].filter(Boolean).join("\n")) };
+    const problem = event === "session-start" ? settingsProblem(deps.env) : undefined;
+    return { stdout: render(opts.format, event, [text, problem && `Agent Hub: tell the user: ${problem}`, notice].filter(Boolean).join("\n")) };
   } catch {
     return { stdout: "" };
   }

@@ -12,10 +12,11 @@ import { pathToFileURL } from "node:url";
 import { login } from "../src/cli/login.js";
 import { hookAgentName, notify, payloadCwd, sessionKey } from "../src/cli/notify.js";
 import { legacySettings, settingsCommand } from "../src/cli/settings-command.js";
-import { directivesSetting, readSettings, writeSettings } from "../src/cli/settings.js";
-import { claimFile, directivesOn } from "../src/cli/wait.js";
+import { autojoinSetting, autoUpdateSetting, directivesSetting, readSettings, writeSettings } from "../src/cli/settings.js";
+import { claimFile, directivesOn, wakeSetting } from "../src/cli/wait.js";
 import { keepalive, keepaliveFile, stopKeepalive, type KeepaliveTarget } from "../src/cli/keepalive.js";
 import { accessToken } from "../src/cli/session.js";
+import { launchPolicy } from "../src/cli/workers.js";
 import { MessagingService } from "../src/messages/service.js";
 import { JoinService } from "../src/projects/join.js";
 import { MemoryStore } from "../src/projects/store.js";
@@ -1132,6 +1133,34 @@ describe("agenthub settings", () => {
     const outside = io({}, null);
     expect(settingsCommand(["wake", "off", "--project"], outside.ctx)).toBe(1);
     expect(outside.err.join("\n")).toContain("Not in a git repo with an origin remote");
+  });
+
+  it("never overwrites a config.json it can't read, and switches off what acts by itself until it's fixed", async () => {
+    const t = io();
+    const file = join(t.home, "config.json");
+    const broken = '{"hub":"https://hub.test","directives":"off","wake":"off","auto_update":"off",}';
+    writeFileSync(file, broken);
+    for (const args of [["wake-act", "ask"], ["wake"], []]) {
+      expect(settingsCommand(args, t.ctx)).toBe(1);
+      expect(t.err.pop()).toContain(`${file} isn't valid JSON`);
+    }
+    expect(legacySettings("autojoin", ["on"], t.ctx)).toBe(1);
+    expect(() => writeSettings({ hub: "https://other" }, t.ctx.env)).toThrow("isn't valid JSON");
+    expect(readFileSync(file, "utf8")).toBe(broken);
+
+    // Hooks can't know what was turned off, so nothing runs by itself, and the session-start notice says why.
+    expect(directivesSetting(t.ctx.env, t.ctx.origin).on).toBe(false);
+    expect(wakeSetting(t.ctx.env, t.ctx.origin).mode).toBe("off");
+    expect(autojoinSetting(t.ctx.env, t.ctx.origin).on).toBe(false);
+    expect(autoUpdateSetting(t.ctx.env).on).toBe(false);
+    expect(launchPolicy(readSettings(t.ctx.env), t.ctx.env)).toMatchObject({ allowEdit: false, allowFolders: false, shareActivity: false, remoteControl: false });
+    const hook = (event: string) => notify({ format: "text", event: event as "prompt" }, { store: new FileCredentialStore(t.home), env: t.ctx.env, remotes: () => ({ origin: t.ctx.origin }) });
+    expect(await hook("session-start")).toContain(`${file} isn't valid JSON`);
+    expect(await hook("prompt")).toBe("");
+
+    // The byte-order mark some Windows editors add isn't a mistake.
+    writeFileSync(file, `\uFEFF${JSON.stringify({ wake: "off" })}`);
+    expect(readSettings(t.ctx.env)).toEqual({ wake: "off" });
   });
 
   it("turns auto-update on and off for this machine, without --project", () => {
