@@ -1092,6 +1092,38 @@ describe("the launcher's sign-in from agenthub login", { timeout: 30_000 }, () =
     expect(await r.done).toBe(0);
   });
 
+  it("keeps its sign-in and retries when the hub errs while renewing it, in a terminal and in the background", async () => {
+    for (const service of [true, false]) {
+      for (const status of [502, 429]) {
+        // Signed in through the browser, with no agenthub login to fall back on, and due for a new access token.
+        const m = machine();
+        await m.signIn(base);
+        m.signIns = 0;
+        m.store.set({ ...m.store.get(launcherKey(base))!, accessExpiresAt: 0 });
+        let left = 2;
+        const r = run(m, {
+          service,
+          fetch: async (input, init) => {
+            if (init?.body instanceof URLSearchParams && init.body.get("grant_type") === "refresh_token" && left > 0) {
+              left--;
+              return new Response("bad gateway", { status });
+            }
+            return m.fetch(input, init);
+          },
+        });
+        try {
+          await online(m);
+          expect(left).toBe(0);
+          expect(m.signIns).toBe(0);
+          expect(m.lines.join("\n")).toContain(`the hub answered HTTP ${status} to renewing the sign-in); retrying`);
+        } finally {
+          r.ac.abort();
+          await r.done;
+        }
+      }
+    }
+  });
+
   it("shares one exchange among everything that needs a token at once", async () => {
     const m = machine();
     await m.login();

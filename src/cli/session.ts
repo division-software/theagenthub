@@ -32,7 +32,8 @@ export function credentialsFrom(hub: string, t: TokenResponse, now: number, logi
 }
 
 /**
- * Returns a usable hub access token, refreshing it when it's about to expire.
+ * Returns a usable hub access token, refreshing it when it's about to expire. Undefined when there's no sign-in, or the
+ * hub no longer takes it; a hub that can't be reached or errs is an error, to try again later.
  *
  * Several hook processes can start at once. A lock file makes one of them refresh
  * while the others wait and then re-read the store; the hub's 30-second grace window
@@ -74,6 +75,11 @@ export async function accessToken(hub: string, deps: SessionDeps, key = hub): Pr
       // Revoked or expired: the user has to sign in again. Unless something else (a new sign-in) replaced it meanwhile.
       if (deps.store.get(key)?.refreshToken === cred.refreshToken) deps.store.delete(key);
       return undefined;
+    }
+    if (res.status >= 500 || res.status === 429) {
+      // The hub is in trouble (restarting, say), which says nothing about the sign-in: an error, as when it can't be reached.
+      await res.body?.cancel();
+      throw new Error(`the hub answered HTTP ${res.status} to renewing the sign-in`);
     }
     if (!res.ok) return undefined;
     const next = credentialsFrom(key, (await res.json()) as TokenResponse, now(), cred.login);
