@@ -34,12 +34,21 @@ export interface BridgeOptions {
 
 type Run = { code: number; out: string };
 
+/**
+ * Starts agenthub. On Windows its .exe starts directly; npm's agenthub.cmd, or a name to find on PATH, needs a
+ * shell, and quotes in case the path has a space.
+ */
+function launch(command: string, args: string[], cwd: string): ChildProcess {
+  const shell = process.platform === "win32" && !/\.exe$/i.test(command);
+  return spawn(shell ? `"${command}"` : command, args, { cwd, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell });
+}
+
 function run(command: string, args: string[], input: string, cwd: string, timeoutMs: number, onChild?: (c: ChildProcess) => void): Promise<Run> {
   return new Promise((resolve) => {
     let out = "";
     let child: ChildProcess;
     try {
-      child = spawn(command, args, { cwd, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell: process.platform === "win32" });
+      child = launch(command, args, cwd);
     } catch {
       return resolve({ code: -1, out: "" });
     }

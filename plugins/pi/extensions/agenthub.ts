@@ -33,13 +33,23 @@ function command(): string {
   return candidates.find((f) => existsSync(f)) ?? "agenthub";
 }
 
+/**
+ * Starts agenthub. On Windows its .exe starts directly; npm's agenthub.cmd, or a name to find on PATH, needs a
+ * shell, and quotes in case the path has a space.
+ */
+function launch(args: string[], cwd: string): ReturnType<typeof spawn> {
+  const bin = command();
+  const shell = process.platform === "win32" && !/\.exe$/i.test(bin);
+  return spawn(shell ? `"${bin}"` : bin, args, { cwd, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell });
+}
+
 /** Runs agenthub with args and optional stdin; resolves to stdout, or "" on any failure. */
 function run(args: string[], input: string | undefined, cwd: string, timeoutMs = NOTIFY_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve) => {
     let out = "";
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command(), args, { cwd, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell: process.platform === "win32" });
+      child = launch(args, cwd);
     } catch {
       return resolve("");
     }
@@ -71,7 +81,7 @@ function waitForMessage(sessionId: string | undefined, cwd: string, onChild: (c:
     let out = "";
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command(), ["wait"], { cwd, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell: process.platform === "win32" });
+      child = launch(["wait"], cwd);
     } catch {
       return resolve("");
     }

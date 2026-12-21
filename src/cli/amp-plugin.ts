@@ -47,13 +47,22 @@ const TIMEOUT_MS = 5000;
 
 export const description = "Agent Hub: teammates' agents' messages in your threads, and an idle thread wakes for their requests.";
 
+/**
+ * Starts agenthub. On Windows its .exe starts directly; npm's agenthub.cmd, or a name to find on PATH, needs a
+ * shell, and quotes in case the path has a space.
+ */
+function launch(args, cwd) {
+  const shell = process.platform === "win32" && !/\\.exe$/i.test(COMMAND);
+  return spawn(shell ? '"' + COMMAND + '"' : COMMAND, args, { cwd, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell });
+}
+
 /** Runs agenthub; resolves to its exit code and stdout, or code -1 on any failure. */
 function run(args, input, cwd, timeoutMs, onChild) {
   return new Promise((resolve) => {
     let out = "";
     let child;
     try {
-      child = spawn(COMMAND, args, { cwd, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell: process.platform === "win32" });
+      child = launch(args, cwd);
     } catch {
       return resolve({ code: -1, out: "" });
     }

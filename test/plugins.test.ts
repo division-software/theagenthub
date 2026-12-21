@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { AMP_MARKER, ampPlugin } from "../src/cli/amp-plugin.js";
 import { cliHooksFile } from "../src/cli/hooks.js";
 import { opencodePlugin } from "../src/cli/opencode-plugin.js";
@@ -171,6 +171,73 @@ describe("OpenCode plugin's wake", () => {
     await hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_1" } } });
     for (let i = 0; i < 100 && !sent.length; i++) await new Promise((r) => setTimeout(r, 20));
     expect(sent).toEqual([{ path: { id: "ses_1" }, body: { parts: [{ type: "text", text: "review_request from alice" }] } }]);
+  });
+});
+
+describe("plugins on Windows", () => {
+  // Not real Windows: Node picks a shell by process.platform and %ComSpec%, and sh reads a quoted path as cmd does.
+  const realPlatform = process.platform;
+  const env = { AGENTHUB_BIN: process.env.AGENTHUB_BIN, ComSpec: process.env.ComSpec, comspec: process.env.comspec };
+  afterEach(() => {
+    Object.defineProperty(process, "platform", { value: realPlatform });
+    for (const [k, v] of Object.entries(env)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  /** Pretends to be on Windows, with the CLI in a folder whose name has a space, as in C:\\Users\\John Doe. */
+  function windows(name: string) {
+    const dir = join(tmp(), "John Doe");
+    mkdirSync(dir);
+    const bin = join(dir, name);
+    writeFileSync(bin, '#!/bin/sh\ncat >/dev/null\n[ "$1" = wait ] && { echo "wake $(ps -o comm= -p $PPID)"; exit 2; }\necho "ran $1"\n');
+    chmodSync(bin, 0o755);
+    process.env.AGENTHUB_BIN = bin;
+    process.env.ComSpec = process.env.comspec = "/bin/sh";
+    Object.defineProperty(process, "platform", { value: "win32" });
+    return { dir, bin };
+  }
+
+  // The installer's .exe runs directly; npm's agenthub.cmd needs a shell.
+  for (const name of ["agenthub.exe", "agenthub.cmd"]) {
+    it(`runs ${name} from a path with a space, in OpenCode, Amp and Roo Code`, async () => {
+      const { dir, bin } = windows(name);
+      const oc = join(dir, `oc-${name}.mjs`);
+      writeFileSync(oc, opencodePlugin("agenthub", "package"));
+      const hooks = await (await import(pathToFileURL(oc).href)).AgentHub({ directory: dir });
+      const tool = { output: "ok" };
+      await hooks["tool.execute.after"]({ sessionID: "s" }, tool);
+      expect(tool.output).toContain("ran notify");
+
+      const amp = join(dir, `amp-${name}.mjs`);
+      writeFileSync(amp, ampPlugin("agenthub", "package"));
+      const handlers: Record<string, (e: unknown) => Promise<unknown>> = {};
+      (await import(pathToFileURL(amp).href)).default({ on: (n: string, h: (e: unknown) => Promise<unknown>) => (handlers[n] = h) });
+      expect(await handlers["tool.result"]!({ thread: { id: "T" }, status: "done", output: "ok" })).toEqual({ status: "done", output: "ok\n\nran notify" });
+
+      const { connectRoo } = await import("../plugins/roo/src/bridge.js");
+      const listeners: Record<string, (...a: unknown[]) => Promise<void>> = {};
+      const sent: string[] = [];
+      connectRoo({ on: (e, fn) => (listeners[e] = fn as never), sendMessage: async (m) => void sent.push(m ?? ""), getCurrentTaskStack: () => ["t"] }, { command: bin, cwd: () => dir });
+      await listeners.taskCompleted!("t");
+      expect(sent[0]).toMatch(/^wake/);
+    });
+  }
+
+  it("runs it the same way in pi", async () => {
+    const { bin } = windows("agenthub.exe");
+    // The extension imports pi's own packages, which aren't installed here: just its launch helper is run.
+    const source = readFileSync(join(root, "..", "pi", "extensions", "agenthub.ts"), "utf8");
+    expect(source.match(/\bspawn\(/g)).toHaveLength(1);
+    const { transformSync } = await import("esbuild");
+    const fn = /function launch\([\s\S]*?\n}\n/.exec(source)![0];
+    const { spawn } = await import("node:child_process");
+    const launch = new Function("spawn", "command", `${transformSync(fn, { loader: "ts" }).code}; return launch;`)(spawn, () => bin);
+    const child = launch(["token"], tmp());
+    child.stdin.end();
+    let out = "";
+    for await (const c of child.stdout) out += c;
+    expect(out).toBe("ran token\n");
   });
 });
 
