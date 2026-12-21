@@ -16,7 +16,8 @@ const t0 = new Date("2026-11-11T12:00:00Z");
 
 type Both = Store & AuthStore;
 
-function contract(name: string, make: () => Promise<Both>) {
+/** `old` stores an invite the way hubs did before invites kept the exact username. */
+function contract(name: string, make: () => Promise<Both>, old: (projectKey: string, login: string) => Promise<unknown>) {
   describe(`store contract: ${name}`, () => {
     let s: Both;
     beforeAll(async () => {
@@ -341,6 +342,18 @@ function contract(name: string, make: () => Promise<Both>) {
       expect((await s.listInvites("github:101")).sort()).toEqual(["carol", "dave"]);
       await s.deleteInvite("github:101", "carol");
       expect(await s.listInvites("github:101")).toEqual(["dave"]);
+      // Not one from before exact matching: those are told apart, and inviting the name again makes it exact.
+      expect(await s.hasOldInvite("github:101", "dave")).toBe(false);
+      await old("github:101", "jane-doe");
+      expect(await s.hasInvite("github:101", "jane-doe")).toBe(true);
+      expect(await s.hasOldInvite("github:101", "jane-doe")).toBe(true);
+      expect((await s.listInvites("github:101")).sort()).toEqual(["dave", "jane-doe"]);
+      await s.addInvite("github:101", "jane-doe");
+      expect(await s.hasOldInvite("github:101", "jane-doe")).toBe(false);
+      await old("github:101", "sam");
+      await s.deleteInvite("github:101", "sam");
+      expect(await s.hasInvite("github:101", "sam")).toBe(false);
+      await s.deleteInvite("github:101", "jane-doe");
       const e = await s.createUser("pending-pat", t0);
       await s.putMembership({ userId: e.id, projectKey: "github:101", role: "member", source: "repo-access", status: "pending", checkedAt: t0 });
       const all = await s.listProjectMemberships("github:101");
@@ -609,8 +622,9 @@ function contract(name: string, make: () => Promise<Both>) {
   });
 }
 
+let memory: MemoryStore;
 contract("memory", async () => {
-  const projects = new MemoryStore();
+  const projects = (memory = new MemoryStore());
   const auth = new MemoryAuthStore();
   // Stitch the two in-memory stores into one object with both interfaces.
   return new Proxy(projects, {
@@ -623,7 +637,7 @@ contract("memory", async () => {
       return typeof v === "function" ? v.bind(target) : v;
     },
   }) as unknown as Both;
-});
+}, async (projectKey, login) => memory.addOldInvite(projectKey, login));
 
 const url = process.env.AGENTHUB_TEST_DATABASE_URL;
 let pool: pg.Pool | undefined;
@@ -631,10 +645,10 @@ if (url) {
   contract("postgres", async () => {
     pool = new pg.Pool({ connectionString: url });
     await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-    expect(await migrate(pool)).toEqual(["001_init.sql", "002_messaging.sql", "003_access_checks.sql", "004_bots.sql", "005_change_notify.sql", "006_last_active.sql", "007_machines.sql", "008_workers.sql", "009_directives.sql", "010_approvals.sql", "011_feedback.sql", "012_auto_start.sql", "013_worker_activity.sql", "014_admin_remove.sql", "015_project_notes.sql", "016_triggers.sql", "017_worker_trigger.sql", "018_feedback_dashboard.sql", "019_folder_sessions.sql", "020_launcher_exchange_blocks.sql", "021_worker_events.sql", "022_worker_events_notify.sql", "023_session_epoch.sql", "024_approval_withdrawn.sql"]);
+    expect(await migrate(pool)).toEqual(["001_init.sql", "002_messaging.sql", "003_access_checks.sql", "004_bots.sql", "005_change_notify.sql", "006_last_active.sql", "007_machines.sql", "008_workers.sql", "009_directives.sql", "010_approvals.sql", "011_feedback.sql", "012_auto_start.sql", "013_worker_activity.sql", "014_admin_remove.sql", "015_project_notes.sql", "016_triggers.sql", "017_worker_trigger.sql", "018_feedback_dashboard.sql", "019_folder_sessions.sql", "020_launcher_exchange_blocks.sql", "021_worker_events.sql", "022_worker_events_notify.sql", "023_session_epoch.sql", "024_approval_withdrawn.sql", "030_exact_invites.sql"]);
     expect(await migrate(pool)).toEqual([]); // idempotent
     return new PgStore(pool, new Sealer(KEY));
-  });
+  }, (projectKey, login) => pool!.query("INSERT INTO invites (project_key, login, exact) VALUES ($1, $2, false)", [projectKey, login]));
 
   describe("postgres specifics", () => {
     it("seals code-host tokens at rest", async () => {

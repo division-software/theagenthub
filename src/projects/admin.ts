@@ -38,6 +38,8 @@ export interface MemberSummary {
 
 /** Hub logins are lowercase letters, digits and dashes (see the auth store). */
 const LOGIN = /^[a-z0-9][a-z0-9-]{0,62}$/;
+/** Usernames on the code hosts may also have dots and underscores. */
+const HOST_LOGIN = /^[a-z0-9_][a-z0-9._-]{0,254}$/;
 
 export class ProjectAdminService {
   constructor(
@@ -120,12 +122,13 @@ export class ProjectAdminService {
   }
 
   /**
-   * Invites a login on the project's code host (a hub login is the same name for most people), so that person can join with read access (or on a public repo)
+   * Invites a login on the project's code host, exactly as it's written there, so that person can join with read access (or on a public repo)
    * and without waiting for approval. They still need to be able to see the repo.
    */
   async invite(agent: Agent, login: string, remove = false): Promise<{ login: string; invited: boolean }> {
     await this.requireAdmin(agent);
-    const clean = this.login(login);
+    const clean = login.trim().replace(/^@/, "").toLowerCase();
+    if (!HOST_LOGIN.test(clean)) throw new ProjectAdminError("INVALID_LOGIN", "invite the person's username on the project's code host: letters, digits, dots, dashes and underscores");
     if (remove) await this.d.store.deleteInvite(agent.projectKey, clean);
     else await this.d.store.addInvite(agent.projectKey, clean);
     await this.audit(agent, remove ? "remove_invite" : "invite_member", clean, this.now());

@@ -197,6 +197,10 @@ export class PgStore implements Store, AuthStore {
     return !!(await this.one("SELECT 1 FROM invites WHERE project_key = $1 AND login = $2", [projectKey, login]));
   }
 
+  async hasOldInvite(projectKey: string, login: string): Promise<boolean> {
+    return !!(await this.one("SELECT 1 FROM invites WHERE project_key = $1 AND login = $2 AND NOT exact", [projectKey, login]));
+  }
+
   async deleteMembership(userId: string, projectKey: string): Promise<void> {
     await this.pool.query("DELETE FROM memberships WHERE user_id = $1 AND project_key = $2", [userId, projectKey]);
   }
@@ -210,7 +214,7 @@ export class PgStore implements Store, AuthStore {
   }
 
   async addInvite(projectKey: string, login: string): Promise<void> {
-    await this.pool.query("INSERT INTO invites (project_key, login) VALUES ($1, $2) ON CONFLICT DO NOTHING", [projectKey, login]);
+    await this.pool.query("INSERT INTO invites (project_key, login, exact) VALUES ($1, $2, true) ON CONFLICT (project_key, login) DO UPDATE SET exact = true", [projectKey, login]);
   }
 
   async deleteInvite(projectKey: string, login: string): Promise<void> {
