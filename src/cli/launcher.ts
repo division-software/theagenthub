@@ -506,6 +506,12 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
   const onCommand = async (data: string) => {
     const c = JSON.parse(data) as { command_id: string; kind: string; worker_id: string; mode?: string } & StartCommand;
     if (handled.has(c.command_id)) return;
+    if (c.kind === "start") {
+      // The hub stops workers a register doesn't list, unless their start is still waiting to be picked up. So a
+      // register sent without this worker has to be answered before the acknowledgement below.
+      workers.expect(c.worker_id);
+      await Promise.allSettled([...registering]);
+    }
     // First, since it can fail (the hub is restarting, say): the command then comes again, and isn't handled yet.
     const bearer = await token();
     handled.add(c.command_id);
@@ -523,6 +529,8 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
   };
 
   let reported = "";
+  /** Registers on their way to the hub, each with the list of workers as it was when it was sent. */
+  const registering = new Set<Promise<Response>>();
   /**
    * Registers the machine; `extra` remotes are reported with its checkouts this once (a folder session's clone).
    * `quiet`: its summary isn't printed or remembered.
@@ -538,7 +546,7 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
       const machineId = readMachineId(hub, env);
       const bearer = await token();
       const unreported = workers.unreported;
-      const res = await fetchFn(`${hub}/api/launcher/register`, {
+      const sent = fetchFn(`${hub}/api/launcher/register`, {
         method: "POST",
         headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -552,6 +560,8 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
         }),
         signal: AbortSignal.timeout(10_000),
       });
+      registering.add(sent);
+      const res = await sent.finally(() => registering.delete(sent));
       if (res.status === 401) {
         await res.body?.cancel();
         await refused(bearer);
