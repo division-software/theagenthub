@@ -1415,6 +1415,39 @@ describe("workers", { timeout: 30_000 }, () => {
     }
   });
 
+  it("keeps a worker that starts while a register sent before it is still on its way", async () => {
+    const lines: string[] = [];
+    const ac = new AbortController();
+    let hold: "off" | "next" | "held" | "arrived" = "off";
+    const done = runLauncher(base, {
+      store, env, signIn, signal: ac.signal, which: (b) => b === "claude", hostname: () => "slow-box", platform: "linux", reregisterMs: 300,
+      harnessDefs: { "claude-code": fake }, print: (l) => lines.push(l),
+      sleep: (ms, signal) => new Promise((r) => { const t = setTimeout(r, Math.min(ms, 50)); signal?.addEventListener("abort", () => { clearTimeout(t); r(); }); }),
+      fetch: async (input, init) => {
+        if (hold !== "next" || !String(input).endsWith("/api/launcher/register")) return fetch(input, init);
+        hold = "held"; // its list of workers is made already
+        await new Promise((r) => setTimeout(r, 1500));
+        const res = await fetch(input, init);
+        hold = "arrived";
+        return res;
+      },
+    });
+    try {
+      await waitFor(() => lines.some((l) => l.startsWith("Online")));
+      const orch = await orchestratorToken("lena");
+      const call = async (name: string, args: Record<string, unknown> = {}) => toolResult(await mcp("/mcp/orchestrator", orch, name, args));
+      hold = "next";
+      await waitFor(() => hold === "held");
+      const w = await call("start_session", { project: "github.com/acme/shop", task: "Say hi", machine: readMachineId(base, env) });
+      await waitFor(() => hold === "arrived");
+      await waitFor(async () => !["starting", "working"].includes((await call("worker_status", { worker_id: w.worker_id })).state as string));
+      expect(await call("worker_status", { worker_id: w.worker_id })).toMatchObject({ state: "idle" });
+    } finally {
+      ac.abort();
+      expect(await done).toBe(0);
+    }
+  });
+
   it("gets a worker's end to the hub after losing the report, and stops one the hub ended meanwhile", async () => {
     const lines: string[] = [];
     const ac = new AbortController();

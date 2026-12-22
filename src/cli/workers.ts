@@ -657,6 +657,8 @@ export class Workers {
   private readonly running = new Map<string, Running>();
   /** Workers this launcher already handled, so a command sent twice starts nothing twice. */
   private readonly seen = new Set<string>();
+  /** Workers whose start came in but hasn't begun: they're listed as this launcher's from then on. */
+  private readonly expected = new Set<string>();
   /** Each worker's reports, sent one after another so the hub gets them in order. */
   private readonly queues = new Map<string, Promise<unknown>>();
   /** Last reports (stopped or failed) the hub didn't take, by worker: sent again before each register. */
@@ -780,10 +782,15 @@ export class Workers {
   /**
    * Every worker this launcher has handled since it started, running or not, but for those whose end the hub hasn't
    * heard. Register sends these: the hub stops the machine's other workers, which a previous launcher ran. A worker
-   * started while a register was in flight is in this list already, so the hub never stops one this launcher has.
+   * is listed from the moment its start comes in (`expect`), before that's acknowledged.
    */
   get known(): string[] {
-    return [...new Set([...this.seen, ...this.running.keys()])].filter((id) => !this.lost.has(id));
+    return [...new Set([...this.expected, ...this.seen, ...this.running.keys()])].filter((id) => !this.lost.has(id));
+  }
+
+  /** Lists a worker as this launcher's before it starts. `start` still starts it. */
+  expect(workerId: string): void {
+    this.expected.add(workerId);
   }
 
   /** The harnesses this launcher can start, of those found. */
@@ -794,6 +801,7 @@ export class Workers {
   }
 
   async start(c: StartCommand): Promise<void> {
+    this.expected.delete(c.worker_id);
     if (this.seen.has(c.worker_id)) return;
     this.seen.add(c.worker_id);
     const fail = async (error: string) => void (await this.send({ workerId: c.worker_id, state: "failed", error }));
