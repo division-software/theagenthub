@@ -179,6 +179,9 @@ function suite(name: string, make: () => Promise<{ store: Store; feed: ChangeFee
 
     it("asks agents whose client has events to subscribe, and tells no one else to", async () => {
       const modern = (await rpc("/mcp", "dev-alice", "server/discover")).result?.instructions as string;
+      // OpenCode has no tool that subscribes: an automation with an event trigger does it. Claude Code cuts instructions at 2 KB.
+      expect(modern).toContain("automation.create");
+      expect(modern.length).toBeLessThan(2000);
       expect(modern).toContain("subscribe to `message_received` and `directive`");
       // Being woken by an event allows no more than being woken by the hooks does.
       expect(modern).toContain("leave handoffs and anything that changes files, runs commands, pushes or merges for your user");

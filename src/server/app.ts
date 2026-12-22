@@ -215,7 +215,7 @@ export const JOIN_INSTRUCTIONS =
 
 /** Added for clients that have MCP events, so an agent that can subscribe does, and the CLI's hooks stand down. */
 export const EVENTS_INSTRUCTIONS =
-  " If you have a tool that subscribes to MCP events, subscribe to `message_received` and `directive` on this server once you have your handle, both with that handle, and again whenever your handle changes; don't if a notice or your user says not to. When a `message_received` event arrives, call check_inbox: answer questions and do reviews read-only, and leave handoffs and anything that changes files, runs commands, pushes or merges for your user. When a `directive` event arrives, call read_directive: it's from your own user.";
+  " If you have a tool that subscribes to MCP events, subscribe to `message_received` and `directive` on this server once you have your handle, both with that handle, and again whenever your handle changes; don't if a notice or your user says not to. In OpenCode, subscribe with `automation.create`, one per event: `trigger` { type: \"event\", server, event, args: { handle } } and a prompt action that tells this session what to do as below. When a `message_received` event arrives, call check_inbox: answer questions and do reviews read-only, and leave handoffs and anything that changes files, runs commands, pushes or merges for your user. When a `directive` event arrives, call read_directive: it's from your own user.";
 
 /** The tools and resources only change with a new hub version, so clients aren't asked to hold a stream open for changes. */
 const FIXED = { listChanged: false };
