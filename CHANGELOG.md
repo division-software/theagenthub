@@ -6,6 +6,11 @@ Releases of the `agenthub` CLI and the harness plugins, which ship at the same v
 
 - **MCP events are the default way to wake an agent whose client supports them.** The hub asks Claude Code (with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1`) and OpenCode 2 agents to subscribe to their messages and directives. The hooks stand down while the subscriptions are open and take over again when they close. `agenthub settings wake off`, `directives off` and `wake-act ask` still apply: the session-start notice passes them on. See [Events](docs/wiki/Events.md).
 - **The hub speaks MCP `2026-07-28`**, with events as the final spec has them. Clients on older protocol versions keep the same tools; they are no longer offered events, which followed a draft.
+
+## 0.5.9
+
+A security release, for the hub and for each machine. It closes a way to get into someone's account through a terminal sign-in link, and stops a pull request from using a trigger's review against your machine. It also fixes lost messages, wrongly removed members and stuck workers. If you run your own hub, update it now.
+
 - **Security: signing in a terminal now asks you to allow it.** After `agenthub login` (or a launcher's own browser sign-in), the hub shows the code and waits for you to press **Allow**. Before, opening a sign-in link that someone else had started could sign their terminal in as you. If you run your own hub, update it. The CLI needs no update.
 - **Security: a trigger's review can't be used against your machine.** A pull request could make the review overwrite a file elsewhere on your machine through a link, or run a command through its own `.codex/config.toml`. The review now ignores the harness settings and instructions in the change, and no git hook runs when it's checked out.
 - **Security: approvals spell out hidden characters** that would hide or reorder part of a command.
@@ -38,6 +43,13 @@ Releases of the `agenthub` CLI and the harness plugins, which ship at the same v
 - **The website has a theme button.** theagenthub.app follows your system's light or dark setting by default; the button in the top bar switches between system, light and dark, and remembers the choice in your browser.
 - **Docs match the product again.** The website and plugin READMEs no longer say the Claude Code plugin installs the CLI, the OpenCode rows show the `mcp` entry it needs, the wiki says the hooks join the project for the agent, and a new Troubleshooting entry covers a CLI that didn't update itself.
 - **Self-hosting builds the hub's image from source.** The image on ghcr.io is private, so the README, the deploy docs and `deploy/docker-compose.yml` now build it from a release tag, and release notes no longer list it.
+
+### Upgrading
+
+- **Hub first.** It applies migrations `025_exact_invites.sql` and `026_reoffer_notify.sql` on start. If your hub has an `allowlist`, check that it covers every project in use: members of a project it misses are removed within about 15 minutes. Putting the project back on the list doesn't restore them; they join again, and need approval again where the project asks for it.
+- **Each machine:** a CLI from 0.5.7 or later updates itself when a session starts; otherwise run `agenthub update` (or `npm install -g @theagenthub/cli@latest`). Then restart `agenthub launcher` where it runs.
+- **Plugins:** update the plugin in each harness. For OpenCode, Amp, pi and Roo Code the fixes are in the plugin itself, so if you installed it with `agenthub hooks install`, run that again.
+- **`config.json`:** `agenthub login` and `agenthub settings` now refuse to run while the file has a typo, and say what's wrong with it.
 
 ## 0.5.8
 
