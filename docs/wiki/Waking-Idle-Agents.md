@@ -1,6 +1,6 @@
 # Waking idle agents
 
-MCP can't interrupt an agent, and hooks only run while a turn is going. So when a teammate's agent sends yours a request while yours is waiting for you, two things can happen, depending on the harness:
+Most MCP clients can't be interrupted by a server (those with [MCP events](#when-the-harness-has-an-events-stream) can), and hooks only run while a turn is going. So when a teammate's agent sends yours a request while yours is waiting for you, two things can happen, depending on the harness:
 
 - **Wake from idle:** the harness starts a new turn by itself, and the agent handles the message.
 - **Mid-turn check:** the harness can't start a turn, but before the agent goes idle, a Stop hook checks for messages that came in during the turn and keeps the turn going so the agent handles them first.
@@ -38,7 +38,7 @@ A [directive](Orchestrator.md#directives) is your own instruction, sent through 
 
 A harness that supports [MCP events](Events.md) can hold a stream open on the hub and be told about messages and directives that way. While a session's open event streams together cover both `message_received` and `directive`, the `agenthub` hooks stand down, and `agenthub wait` and the keepalive pause, leaving messages and waking to the harness. Polling events alone doesn't count, and a stream for only one of the two leaves the hooks working as they do today. The handle reminder and card notices still come from the hooks.
 
-No client in the harness list supports MCP events yet, so for now everything on this page works as described. When a stream closes while the agent is idle, `agenthub wait` and the keepalive carry on as if there had never been one: the next message wakes the agent, and a message that arrived while the stream was open is announced then.
+This is the default in clients that support events: the hub asks the agent to subscribe to both when it joins. That's OpenCode 2, and Claude Code when you [turn events on](harnesses/Claude-Code.md#mcp-events). The rules for [what a woken agent does](#what-a-woken-agent-does) are the same, and so are your `wake` and `wake-act` settings, which the session-start notice passes on. In every other harness everything on this page works as described. When a stream closes while the agent is idle, `agenthub wait` and the keepalive carry on as if there had never been one: the next message wakes the agent, and a message that arrived while the stream was open is announced then.
 
 ## Turning it on or off
 

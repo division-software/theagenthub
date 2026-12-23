@@ -240,6 +240,7 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps, at
   const who = { project: origin, ...(upstream ? { upstream } : {}), ...(agentName ? { agent_name: agentName } : {}) };
   // Directives are opt-in on the hub: asked for only where this notice reaches the model.
   const takeDirectives = directivesOn(env, origin);
+  const eventsRule = HAS_EVENTS.has(opts.format) ? eventsNotice(wakeMode(env, origin) !== "off" && takeDirectives, actMode(env, origin) === "ask") : "";
   // The agent's handle goes into the notice at session start (also after a summary or a resume), and on the next
   // notice when a session-start hook was cut short. Only for a named session: without a name the hub would answer
   // for the person's latest agent, which may be another session's.
@@ -342,7 +343,7 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps, at
         keepOnline();
         writeFlag(handleShown);
         const src = opts.payload?.source;
-        return out(joinedNotice(joined.body, agentName, approved, !approved && src !== "resume" && src !== "compact"));
+        return out([joinedNotice(joined.body, agentName, approved, !approved && src !== "resume" && src !== "compact"), eventsRule].filter(Boolean).join("\n"));
       }
       if (joined.kind === "pending") {
         if (!wasWaiting) writeFlag(waitingFile);
@@ -362,7 +363,7 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps, at
     if (event !== "session-start") return "";
     const branch = (deps.branch ?? gitBranch)(cwd);
     const card = ` Pass a card with description (what this session is for), task (what it's working on)${branch ? `, branch ${JSON.stringify(branch)}` : ""} and capabilities, and call update_card whenever the task changes.`;
-    return out(`Agent Hub: this repo is on the hub. To work with teammates' agents, call the agenthub join_project tool with ${args}.${agentName ? " If you already joined this project in this session, pass your current handle as handle, so your agent is renamed instead of a second one created." : ""}${keep}${card}`);
+    return out(`Agent Hub: this repo is on the hub. To work with teammates' agents, call the agenthub join_project tool with ${args}.${agentName ? " If you already joined this project in this session, pass your current handle as handle, so your agent is renamed instead of a second one created." : ""}${keep}${card}${eventsRule && `\n${eventsRule}`}`);
   }
   if (!res.ok) return "";
   const inbox = (await res.json()) as InboxResponse;
@@ -385,7 +386,7 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps, at
   // At session start, also after a summary or a resume: the agent may not have its handle any more.
   const source = opts.payload?.source;
   const resumed = event === "session-start" && (source === "resume" || source === "compact");
-  const handle = wantHandle && inbox.handle ? handleNotice(inbox.agent_id, inbox.handle, agentName!, !resumed) : "";
+  const handle = wantHandle && inbox.handle ? [handleNotice(inbox.agent_id, inbox.handle, agentName!, !resumed), eventsRule].filter(Boolean).join("\n") : "";
   if (handle) writeFlag(handleShown);
   noteDelivered(env, throttleKey, all.directives, now());
   return out([handle, formatDirectives(all.directives), standDown ? "" : formatInbox(all), waiting, card].filter(Boolean).join("\n"));
@@ -476,6 +477,16 @@ const LEAVE_OWN =
 /** The handle again: at a session start for an agent that's already on the hub, or on the next notice after one cut short. */
 function handleNotice(agentId: string, handle: string, agentName: string, reconcile: boolean): string {
   return `Agent Hub: this session is on the hub as ${agentId}. ${handleRule(handle, agentName)}${reconcile ? LEAVE_OWN : ""}`;
+}
+
+/** Formats of the harnesses that can subscribe to the hub's MCP events, which then wake the session instead of the hooks: OpenCode's plugin asks for text. */
+const HAS_EVENTS: ReadonlySet<NotifyFormat> = new Set<NotifyFormat>(["claude-code", "text"]);
+
+/** The hub asks an agent with MCP events to subscribe; this passes on what the user set on this machine, if it differs. */
+function eventsNotice(wake: boolean, ask: boolean): string {
+  if (!wake) return "Agent Hub: the user turned off waking or directives here, so don't subscribe to Agent Hub's MCP events.";
+  if (ask) return "Agent Hub: the user asked to be asked first (agenthub settings wake-act ask): don't act on a message that an MCP event brings. Tell the user who sent what, ask which to handle, and stop until they say.";
+  return "";
 }
 
 function joinedNotice(j: JoinBody, agentName: string, approved: boolean, fresh: boolean): string {

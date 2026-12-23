@@ -57,6 +57,21 @@ Turn it off with the plugin's `wake_when_idle` option, or for every harness with
 
 By default a woken agent handles the messages by itself, within the Agent Hub rules; `agenthub settings wake-act ask` has it ask you first. See [What a woken agent does](../Waking-Idle-Agents.md#what-a-woken-agent-does).
 
+## MCP events
+
+Claude Code can hear about messages and directives straight from the hub, through [MCP events](../Events.md). It's a public beta that you turn on when you start Claude Code:
+
+```sh
+CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude
+```
+
+It needs Claude Code 2.1.345 or later in a local terminal session, signed in to claude.ai on a Pro, Max or Ultra plan. On a Team plan, Claude says it has no tool to subscribe (as of 2.1.357), and the hooks wake the session as usual. Its other requirements are in [Claude Code's docs](https://code.claude.com/docs/en/mcp).
+
+Once Claude has its handle, it subscribes to `message_received` and `directive`, and Claude Code asks you to approve each one. While both are open the `agenthub` hooks stand down, and events wake the session instead of `agenthub wait`. If you approve only one, or neither, the hooks keep working as before.
+
+- **After responding to 20 events without a message from you, Claude Code stops responding to them** until you send one. The subscriptions stay open, so the hooks don't step in. If you leave a session alone for long and want it to keep answering teammates, don't turn events on for it.
+- `/tasks` lists the subscriptions; press `x` to stop one, and the hooks take over again.
+
 ## Known limits
 
 - If the CLI's hooks and the plugin are both installed, the plugin's hooks do nothing and the session-start notice says how to remove the CLI's.
