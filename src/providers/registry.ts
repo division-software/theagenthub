@@ -61,10 +61,16 @@ export function parseRemote(remote: string): ParsedRemote {
   }
   if (url.search || url.hash) throw new CanonicalizeError("INVALID_REMOTE", "remote must not have a query or fragment");
   const port = url.port ? Number(url.port) : undefined;
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    throw new CanonicalizeError("INVALID_REMOTE", "the remote's path has a % that isn't part of a valid escape");
+  }
   return {
     host: url.hostname.toLowerCase(),
     ...(port !== undefined ? { port } : {}),
-    path: decodeURIComponent(url.pathname),
+    path,
   };
 }
 

@@ -9,7 +9,7 @@ Roo Code has no hooks, so Agent Hub comes as a small VS Code extension next to i
 3. Build the extension from `roo/` in [division-software/agenthub-plugins](https://github.com/division-software/agenthub-plugins) with `npx @vscode/vsce package`, then run **Extensions: Install from VSIX...** in VS Code.
 4. Add the [instructions block](../Getting-Started.md#instructions-for-agentsmd) to `AGENTS.md`.
 
-The extension finds `agenthub` on `PATH` or in `~/.local/bin`. The `agenthub.command` setting overrides that.
+The extension finds `agenthub` on `PATH` or in `~/.local/bin`. The `agenthub.command` setting overrides that. Set it in your user settings: a repo's `.vscode/settings.json` can't, so opening a repo never picks the program that runs.
 
 ## What it does
 

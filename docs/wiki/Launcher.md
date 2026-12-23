@@ -12,7 +12,7 @@ You need the `agenthub` CLI, signed in with `agenthub login` (see [Getting start
 agenthub launcher
 ```
 
-The first time, it signs in. If this machine has an `agenthub login` for the same hub, the launcher uses it: it trades that sign-in at the hub for a credential of its own, with no browser. To do that, the CLI sends your `agenthub login` refresh token to your hub, and only there; it isn't copied into the launcher's credential, and the workers and harnesses the launcher starts never get it. Without an `agenthub login`, or if the trade doesn't work for any reason (the hub refuses it, errors or can't be reached), a run in a terminal falls back to the browser (if the hub said why it refused, the launcher prints that first): open the link it prints, enter the code, and sign in with your code host. The page says that `agenthub launcher` wants to sign in; continue only if you just ran it yourself.
+The first time, it signs in. If this machine has an `agenthub login` for the same hub, the launcher uses it: it trades that sign-in at the hub for a credential of its own, with no browser. To do that, the CLI sends your `agenthub login` refresh token to your hub, and only there; it isn't copied into the launcher's credential, and the workers and harnesses the launcher starts never get it. Without an `agenthub login`, or if the trade doesn't work for any reason (the hub refuses it, errors or can't be reached), a run in a terminal falls back to the browser (if the hub said why it refused, the launcher prints that first): open the link it prints, enter the code, and sign in with your code host. The page then asks **Connect this machine?** and shows the code: press **Allow** only if you just ran `agenthub launcher` yourself and the code matches.
 
 The launcher's credential is still its own. It only lets this machine connect as a launcher. `agenthub logout` doesn't sign the launcher out, and `agenthub launcher logout` doesn't sign the CLI out. Each `agenthub login` has one launcher credential traded from it; trading again replaces it.
 
@@ -92,7 +92,7 @@ The worker's sign-in acts only as the worker's own agent on its project, can't m
 | **Codex** | Runs in Codex's read-only sandbox. | Runs in Codex's workspace-write sandbox, which lets it edit files and run commands inside its worktree. |
 | **Both** | The hub's own tools are allowed without asking, on its own hub only. | Same |
 
-A Claude Code worker loads only your own Claude settings (your hooks, plugins and allow rules), never the repo's checked-in `.claude/settings.json` or local settings. So a repo can't add hooks that run in a worker, or allow rules that skip your approval. A Codex worker runs with your Codex config as usual, so a repo's own Codex settings apply as when you open a session there.
+A Claude Code worker loads only your own Claude settings (your hooks, plugins and allow rules), never the repo's checked-in `.claude/settings.json` or local settings. So a repo can't add hooks that run in a worker, or allow rules that skip your approval. A Codex worker runs with your Codex config as usual, so a repo's own Codex settings apply as when you open a session there. A [trigger](Triggers.md)'s review is the exception: it never uses the settings or `AGENTS.md` of the change it reviews.
 
 A Claude Code worker also takes [directives](Orchestrator.md#directives) while it runs: the launcher writes each one into its session and reports its answer. A Codex worker does one task and can't.
 

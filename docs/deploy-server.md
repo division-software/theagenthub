@@ -137,13 +137,15 @@ Each release updates the hub on its own: when the `release` environment has the 
 scripts/deploy-hub.sh <ssh-host> [tag]      # tag defaults to v<package.json version>
 ```
 
-It pushes the tag to `/opt/agenthub` over SSH, checks it out, tries to pull the release's image (`AGENTHUB_VERSION` picks the tag), runs `docker compose up -d --no-build` and waits for the hub's healthcheck. The image is private ([cli-downloads.md](cli-downloads.md#the-docker-image)), so unless the server is logged in to ghcr.io the pull fails; the script says so and builds the image from the checked-out tag instead, which takes a few minutes. The server needs no GitHub access for this. If someone edited a tracked file on the server and the release changes that file too, the checkout stops rather than overwrite it, so keep local settings in `.env` and `site/`, which git ignores. The SSH user needs write access to `/opt/agenthub` and to Docker.
+It pushes the tag to `/opt/agenthub` over SSH, checks it out, tries to pull the release's image (`AGENTHUB_VERSION` picks the tag), runs `docker compose up -d --no-build` and waits for the hub's healthcheck. If the release changed the `Caddyfile`, it then restarts Caddy, which takes a few seconds. The image is private ([cli-downloads.md](cli-downloads.md#the-docker-image)), so unless the server is logged in to ghcr.io the pull fails; the script says so and builds the image from the checked-out tag instead, which takes a few minutes. The server needs no GitHub access for this. If someone edited a tracked file on the server and the release changes that file too, the checkout stops rather than overwrite it, so keep local settings in `.env` and `site/`, which git ignores. The SSH user needs write access to `/opt/agenthub` and to Docker.
 
 Without the script, on the server:
 
 ```sh
 cd /opt/agenthub && git fetch --tags && git checkout --detach v<version> && cd deploy/server && AGENTHUB_VERSION=<version> docker compose build hub && AGENTHUB_VERSION=<version> docker compose up -d --no-build
 ```
+
+If the new version changed `deploy/server/Caddyfile`, also run `docker compose restart caddy`: Caddy doesn't see the new file by itself.
 
 A server logged in to ghcr.io, with a token that can read the package, can run `docker compose pull hub` in place of the build.
 

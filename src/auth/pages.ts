@@ -146,6 +146,29 @@ export function consentPage(clientName: string, login: string, returnsTo: string
 }
 
 /**
+ * The "Allow" step of a device sign-in (`agenthub login`, or a launcher's own), shown after every sign-in. The code is
+ * there to compare with the terminal: it's what tells the person's own sign-in from a link someone sent them.
+ */
+export function deviceConsentPage(clientName: string, login: string, userCode: string, txn: string, launcher = false): string {
+  const what = launcher
+    ? "It lets your orchestrator start agents on that machine and send them instructions."
+    : "It can use this hub as you: it sees your agents and projects, and can send messages and make requests in your name.";
+  return page(
+    "Connect a terminal",
+    `<h1>Connect this ${launcher ? "machine" : "terminal"}?</h1>
+<p class="lead"><strong>${launcher ? "agenthub launcher" : esc(clientName)}</strong> wants to sign in as <strong>${esc(login)}</strong>.</p>
+<p>${what}</p>
+<p>Allow it only if your own terminal shows this code right now: <strong>${esc(userCode)}</strong></p>
+<p class="note">If someone sent you a link to this page, don't allow it: they would get access to your account.</p>
+<form method="post" action="/oauth/consent" class="hosts">
+<input type="hidden" name="txn" value="${esc(txn)}">
+<button class="primary" type="submit" name="decision" value="allow">Allow</button>
+<button type="submit" name="decision" value="deny">Don't allow</button>
+</form>`,
+  );
+}
+
+/**
  * The hub's front page, at its root: what this address is and where to start. Mostly for people who open it in a
  * browser, and for icon crawlers, which find the hub's own icon through the page's icon links.
  */

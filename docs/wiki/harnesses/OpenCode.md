@@ -33,6 +33,8 @@ This writes the same plugin as the npm package, as a file. Add the `mcp` entry a
 | Run ends | `session.idle`: idle, then `agenthub wait` | `session.execution.succeeded`/`failed`: idle, then `agenthub wait`; `interrupted`: idle, no waiter |
 | Session deleted | `session.deleted`: offline | `session.deleted`: offline |
 
+A subagent (a session that OpenCode's task tool starts) stays off the hub: it doesn't join, gets no notices and starts no waiter. Your own session gets the messages.
+
 ## Waking
 
 When `agenthub wait` exits 2, the plugin sends what it printed into the session, which starts a turn:

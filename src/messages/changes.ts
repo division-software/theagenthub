@@ -57,13 +57,15 @@ export class PgChangeFeed implements ChangeFeed {
 
   async start(): Promise<void> {
     if (this.closed) return;
+    let client: pg.PoolClient | undefined;
     try {
-      const client = await this.pool.connect();
+      client = await this.pool.connect();
+      const c = client;
       client.on("notification", (n) => {
         if (n.channel === CHANNEL && n.payload) this.local.publish(n.payload);
       });
-      client.on("error", () => this.reconnect(client));
-      client.on("end", () => this.reconnect(client));
+      client.on("error", () => this.reconnect(c));
+      client.on("end", () => this.reconnect(c));
       await client.query(`LISTEN ${CHANNEL}`);
       const wasDown = this.client === undefined && this.retryMs > 1000;
       this.client = client;
@@ -71,6 +73,7 @@ export class PgChangeFeed implements ChangeFeed {
       if (wasDown) for (const key of this.projects.keys()) this.local.publish(key);
     } catch (err) {
       console.error("change feed: LISTEN failed, retrying", (err as Error).message);
+      client?.release(true);
       this.scheduleRetry();
     }
   }

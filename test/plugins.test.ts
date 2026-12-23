@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { AMP_MARKER, ampPlugin } from "../src/cli/amp-plugin.js";
 import { cliHooksFile } from "../src/cli/hooks.js";
 import { opencodePlugin } from "../src/cli/opencode-plugin.js";
@@ -91,6 +91,28 @@ describe("Claude Code plugin", () => {
     expect(cliHooksFile("codex", project, home, { CODEX_HOME: codexHome })).toBeUndefined();
     writeFileSync(join(codexHome, "hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "agenthub notify --format codex" }] }] } }));
     expect(cliHooksFile("codex", project, home, { CODEX_HOME: codexHome })).toBe(join(codexHome, "hooks.json"));
+    // Claude Code reads its settings from CLAUDE_CONFIG_DIR when it's set, not from ~/.claude.
+    const claudeDir = join(home, "claude");
+    mkdirSync(claudeDir);
+    expect(cliHooksFile("claude-code", project, home, { CLAUDE_CONFIG_DIR: claudeDir })).toBeUndefined();
+  });
+
+  it("doesn't take other mentions of agenthub notify for those hooks", () => {
+    const home = tmp();
+    mkdirSync(join(home, ".claude"));
+    const file = join(home, ".claude", "settings.json");
+    const hooks = (command: string) => ({ hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } });
+    const found = (settings: unknown) => {
+      writeFileSync(file, typeof settings === "string" ? settings : JSON.stringify(settings));
+      return cliHooksFile("claude-code", tmp(), home, {}) !== undefined;
+    };
+    // A permission rule, another tool's hook, and a file that isn't JSON.
+    expect(found({ permissions: { allow: ["Bash(agenthub notify:*)"] } })).toBe(false);
+    expect(found({ permissions: { allow: ["Bash(agenthub notify:*)"] }, ...hooks("say done") })).toBe(false);
+    expect(found({ hooks: { Stop: "agenthub notify" } })).toBe(false);
+    expect(found("agenthub notify")).toBe(false);
+    // Ours, also with a path, quotes, or something in front.
+    for (const c of ["agenthub notify --format claude-code", '"C:\\\\Program Files\\\\agenthub.exe" notify --format claude-code', "AGENTHUB_WAKE=0 agenthub notify --format claude-code"]) expect(found(hooks(c))).toBe(true);
   });
 });
 
@@ -171,6 +193,158 @@ describe("OpenCode plugin's wake", () => {
     await hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_1" } } });
     for (let i = 0; i < 100 && !sent.length; i++) await new Promise((r) => setTimeout(r, 20));
     expect(sent).toEqual([{ path: { id: "ses_1" }, body: { parts: [{ type: "text", text: "review_request from alice" }] } }]);
+  });
+});
+
+describe("plugins on Windows", () => {
+  // Not real Windows: Node picks a shell by process.platform and %ComSpec%, and sh reads a quoted path as cmd does.
+  const realPlatform = process.platform;
+  const env = { AGENTHUB_BIN: process.env.AGENTHUB_BIN, ComSpec: process.env.ComSpec, comspec: process.env.comspec };
+  afterEach(() => {
+    Object.defineProperty(process, "platform", { value: realPlatform });
+    for (const [k, v] of Object.entries(env)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  /** Pretends to be on Windows, with the CLI in a folder whose name has a space, as in C:\\Users\\John Doe. */
+  function windows(name: string) {
+    const dir = join(tmp(), "John Doe");
+    mkdirSync(dir);
+    const bin = join(dir, name);
+    writeFileSync(bin, '#!/bin/sh\ncat >/dev/null\n[ "$1" = wait ] && { echo "wake $(ps -o comm= -p $PPID)"; exit 2; }\necho "ran $1"\n');
+    chmodSync(bin, 0o755);
+    process.env.AGENTHUB_BIN = bin;
+    process.env.ComSpec = process.env.comspec = "/bin/sh";
+    Object.defineProperty(process, "platform", { value: "win32" });
+    return { dir, bin };
+  }
+
+  // The installer's .exe runs directly; npm's agenthub.cmd needs a shell.
+  for (const name of ["agenthub.exe", "agenthub.cmd"]) {
+    it(`runs ${name} from a path with a space, in OpenCode, Amp and Roo Code`, async () => {
+      const { dir, bin } = windows(name);
+      const oc = join(dir, `oc-${name}.mjs`);
+      writeFileSync(oc, opencodePlugin("agenthub", "package"));
+      const hooks = await (await import(pathToFileURL(oc).href)).AgentHub({ directory: dir });
+      const tool = { output: "ok" };
+      await hooks["tool.execute.after"]({ sessionID: "s" }, tool);
+      expect(tool.output).toContain("ran notify");
+
+      const amp = join(dir, `amp-${name}.mjs`);
+      writeFileSync(amp, ampPlugin("agenthub", "package"));
+      const handlers: Record<string, (e: unknown) => Promise<unknown>> = {};
+      (await import(pathToFileURL(amp).href)).default({ on: (n: string, h: (e: unknown) => Promise<unknown>) => (handlers[n] = h) });
+      expect(await handlers["tool.result"]!({ thread: { id: "T" }, status: "done", output: "ok" })).toEqual({ status: "done", output: "ok\n\nran notify" });
+
+      const { connectRoo } = await import("../plugins/roo/src/bridge.js");
+      const listeners: Record<string, (...a: unknown[]) => Promise<void>> = {};
+      const sent: string[] = [];
+      connectRoo({ on: (e, fn) => (listeners[e] = fn as never), sendMessage: async (m) => void sent.push(m ?? ""), getCurrentTaskStack: () => ["t"] }, { command: bin, cwd: () => dir });
+      await listeners.taskCompleted!("t");
+      expect(sent[0]).toMatch(/^wake/);
+    });
+  }
+
+  it("runs it the same way in pi", async () => {
+    const { bin } = windows("agenthub.exe");
+    // The extension imports pi's own packages, which aren't installed here: just its launch helper is run.
+    const source = readFileSync(join(root, "..", "pi", "extensions", "agenthub.ts"), "utf8");
+    expect(source.match(/\bspawn\(/g)).toHaveLength(1);
+    const { transformSync } = await import("esbuild");
+    const fn = /function launch\([\s\S]*?\n}\n/.exec(source)![0];
+    const { spawn } = await import("node:child_process");
+    const launch = new Function("spawn", "command", `${transformSync(fn, { loader: "ts" }).code}; return launch;`)(spawn, () => bin);
+    const child = launch(["token"], tmp());
+    child.stdin.end();
+    let out = "";
+    for await (const c of child.stdout) out += c;
+    expect(out).toBe("ran token\n");
+  });
+});
+
+describe("OpenCode subagents", () => {
+  /** The plugin, with a stand-in agenthub that logs each call and answers every one. */
+  async function load(name: string) {
+    const dir = tmp();
+    const fake = join(dir, "fake");
+    writeFileSync(fake, `#!/bin/sh\nread -r input\necho "$1 $5 $input" >> "${dir}/calls"\necho notice\n`);
+    chmodSync(fake, 0o755);
+    const file = join(dir, name);
+    writeFileSync(file, opencodePlugin(fake));
+    const calls = () => {
+      try {
+        return readFileSync(join(dir, "calls"), "utf8").trim().split("\n").map((l) => l.replace(/ \{.*"session_id":"(\w+)".*/, " $1"));
+      } catch {
+        return [];
+      }
+    };
+    return { dir, calls, mod: await import(pathToFileURL(file).href) };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 300));
+
+  it("leaves them off the hub in OpenCode 1: no notices, no presence, no waiter", async () => {
+    const { dir, calls, mod } = await load("one.js");
+    let lookups = 0;
+    const get = async ({ path }: { path: { id: string } }) => {
+      lookups++;
+      // As the SDK does for a session it can't find: an error, no data.
+      if (path.id === "gone") return { error: { name: "NotFoundError" } };
+      return { data: { id: path.id, ...(path.id === "child" ? { parentID: "main" } : {}) } };
+    };
+    const hooks = await mod.AgentHub({ directory: dir, client: { session: { get, promptAsync: async () => {} } } });
+    const output = { message: { id: "m" }, parts: [] as unknown[] };
+    await hooks["chat.message"]({ sessionID: "child", messageID: "m" }, output);
+    const tool = { output: "ok" };
+    await hooks["tool.execute.after"]({ sessionID: "child" }, tool);
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: "child" } } });
+    await hooks.event({ event: { type: "session.deleted", properties: { info: { id: "child", parentID: "main" } } } });
+    await settle();
+    expect(output.parts).toEqual([]);
+    expect(tool.output).toBe("ok");
+    expect(calls()).toEqual([]);
+    expect(lookups).toBe(1);
+
+    // The user's own sessions, and one it can't look up, work as before.
+    for (const id of ["main", "gone"]) {
+      const own = { message: { id: "m" }, parts: [] as unknown[] };
+      await hooks["chat.message"]({ sessionID: id, messageID: "m" }, own);
+      expect(own.parts).toHaveLength(1);
+    }
+    expect(calls()).toEqual(["notify session-start main", "notify session-start gone"]);
+  });
+
+  it("leaves them off the hub in OpenCode 2 too", async () => {
+    const { dir, calls, mod } = await load("two.js");
+    const hooks: Record<string, (e: Record<string, unknown>) => Promise<void>> = {};
+    const ctx = {
+      location: { directory: dir },
+      session: {
+        hook: async (n: string, fn: (e: Record<string, unknown>) => Promise<void>) => void (hooks[n] = fn),
+        get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, ...(sessionID === "child" ? { parentID: "main" } : {}) }),
+        synthetic: async () => {},
+      },
+      tool: { hook: async (n: string, fn: (e: Record<string, unknown>) => Promise<void>) => void (hooks[n] = fn) },
+      event: {
+        subscribe: async function* ({ signal }: { signal: AbortSignal }) {
+          yield { type: "session.execution.succeeded", data: { sessionID: "child" } };
+          await new Promise((r) => signal.addEventListener("abort", r));
+        },
+      },
+    };
+    const cleanup = await mod.default.setup(ctx);
+    const event = { sessionID: "child", prompt: { text: "hi" } };
+    await hooks.prompt!(event);
+    const result = { content: [] as unknown[] };
+    await hooks["execute.after"]!({ sessionID: "child", status: "completed", result });
+    await settle();
+    expect(event.prompt.text).toBe("hi");
+    expect(result.content).toEqual([]);
+    expect(calls()).toEqual([]);
+    const own = { sessionID: "main", prompt: { text: "hi" } };
+    await hooks.prompt!(own);
+    expect(own.prompt.text).toContain("notice");
+    cleanup();
   });
 });
 
@@ -260,6 +434,12 @@ esac
 });
 
 describe("Roo Code extension", () => {
+  it("takes the command to run from the person's own settings, never from a repo's", () => {
+    const { contributes } = JSON.parse(readFileSync(join(root, "..", "roo", "package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { scope?: string }> } } };
+    // VS Code ignores a machine setting in a workspace's .vscode/settings.json.
+    expect(contributes.configuration.properties["agenthub.command"]?.scope).toBe("machine");
+  });
+
   it("keeps a finished task going for a request, else wakes it when one arrives", async () => {
     const { connectRoo } = await import("../plugins/roo/src/bridge.js");
     const dir = tmp();

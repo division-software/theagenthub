@@ -5,10 +5,11 @@ import { BotService } from "../auth/bots.js";
 import { AuthServer, parseOperators } from "../auth/server.js";
 import { MemoryAuthStore } from "../auth/store.js";
 import { clientFor } from "../providers/clients.js";
-import pg from "pg";
+import type pg from "pg";
 import type { AuthStore } from "../auth/store.js";
 import { migrate } from "../db/migrate.js";
 import { PgStore } from "../db/pg-store.js";
+import { createPool } from "../db/pool.js";
 import { Sealer } from "../db/seal.js";
 import { LocalChangeFeed, PgChangeFeed, type ChangeFeed } from "../messages/changes.js";
 import { MessagingService } from "../messages/service.js";
@@ -65,7 +66,7 @@ async function main(): Promise<void> {
       console.error("AGENTHUB_TOKEN_KEY must be set (openssl rand -base64 32); it seals code-host tokens and message bodies at rest");
       process.exit(1);
     }
-    pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: Number(process.env.DATABASE_POOL_MAX ?? 10) });
+    pool = createPool(process.env.DATABASE_URL, Number(process.env.DATABASE_POOL_MAX ?? 10));
     const applied = await migrate(pool);
     if (applied.length) console.log(`applied migrations: ${applied.join(", ")}`);
     const pgStore = new PgStore(pool, new Sealer(key));

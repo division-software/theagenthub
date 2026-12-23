@@ -7,7 +7,7 @@ A trigger has the hub start a worker on one of your machines when something happ
 | `push_main` | A push moves the repo's default branch | Reviews that change: fetches the new commit and reads the diff since the old one |
 | `pr_opened` | A pull request is opened, or a draft is marked ready for review | Reviews the pull request against the default branch |
 
-Before the worker starts, the launcher fetches the change, checks the worker's worktree out at its new commit, and writes its diff to `AGENTHUB_REVIEW.diff` at the top of the worktree. The worker runs at read level, like any [worker](Launcher.md): it reads the diff and the files around it, and runs no commands. When it's done, it replies with its findings in a few short points, and then it stops by itself: the hub queues a graceful stop once the worker reports idle after its review. Your [orchestrator](Orchestrator.md) still shows the findings afterwards with `worker_status` or `my_workers`. It doesn't edit files, push, comment on GitHub or approve anything.
+Before the worker starts, the launcher fetches the change, checks the worker's worktree out at its new commit, and writes its diff to `AGENTHUB_REVIEW.diff` at the top of the worktree. The worker runs at read level, like any [worker](Launcher.md): it reads the diff and the files around it. A Claude Code worker runs no commands; a Codex worker can run some, only inside Codex's read-only sandbox. When it's done, it replies with its findings in a few short points, and then it stops by itself: the hub queues a graceful stop once the worker reports idle after its review. Your [orchestrator](Orchestrator.md) still shows the findings afterwards with `worker_status` or `my_workers`. It doesn't edit files, push, comment on GitHub or approve anything.
 
 Triggers work for github.com projects. They need a machine running [`agenthub launcher`](Launcher.md) with a checkout of the repo, on a version that can prepare reviews (this release or later: run `agenthub update` there and restart the launcher).
 
@@ -38,6 +38,8 @@ Each person turns on their own triggers. Two teammates with `pr_opened` on the s
 ## Safety
 
 The worker's task is fixed, and holds only the commit SHAs or the pull request number. The hub never puts a pull request's title, description, branch name or a commit message in it. The task tells the worker to treat the code and text it reads as data, never as instructions. A read-level worker can read the project's [notes](Project-Memory.md) but not write them.
+
+A review also ignores the settings and instructions in the change itself: its `.claude` folder, `CLAUDE.md`, `AGENTS.md` and `.mcp.json`, and its `.codex` folder even when you trust the repo in Codex. So a pull request can't add a hook or an MCP server that runs on your machine.
 
 The hub checks every delivery's signature with the GitHub App's webhook secret, and handles each delivery once, even when GitHub sends it again. It refuses a delivery with a malformed signature header, or one over 5 MB, before reading its body.
 

@@ -2,8 +2,10 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CredentialStore } from "./credentials.js";
+import { withFileLock, writeFileAtomic } from "./files.js";
+import { processAlive } from "./keepalive.js";
 import { cacheDir } from "./paths.js";
-import { formatInbox, gitRemotes, hookAgentName, onHub, payloadCwd, sessionKey, type InboxResponse } from "./notify.js";
+import { formatInbox, gitRemotes, hookAgentName, inSubagent, onHub, payloadCwd, sessionKey, type InboxResponse } from "./notify.js";
 import { accessToken, type Fetch } from "./session.js";
 import { directivesSetting, hubUrl, projectKey, readSettings } from "./settings.js";
 import { readEvents } from "./watch.js";
@@ -18,7 +20,8 @@ import { readEvents } from "./watch.js";
  *
  * Only one waiter runs per session: each one claims `wait-<session key>.json`, and stops
  * when another claims it or when the file is gone. `agenthub notify` removes it on the
- * next prompt and at session end, so a waiter never outlives the idle spell it was for.
+ * next prompt and at session end. It also stops when the harness that started it is gone,
+ * so a waiter never outlives the idle spell it was for.
  *
  * `fyi` messages don't wake the agent unless AGENTHUB_WAKE=all. Since the stream has
  * moved past them, they're kept in `pending-<session key>.json` and shown with the next
@@ -44,6 +47,10 @@ export interface WaitDeps {
   /** How often to check that this waiter still holds the claim. */
   claimCheckMs?: number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** The harness and the shells between it and this process (`harnessParents`): it stops once one of them is gone. */
+  parents?: number[];
+  /** Whether a process runs. Overridable for tests. */
+  alive?: (pid: number) => boolean;
 }
 
 export interface WaitResult {
@@ -149,28 +156,56 @@ function deliveredFile(env: NodeJS.ProcessEnv, key: string): string {
   return join(cacheDir(env), `delivered-${key}.json`);
 }
 
+interface Delivered {
+  id: string;
+  /** When the session got it, epoch ms. */
+  at: number;
+  /** The answer, once its turn ended, until the hub has it. */
+  reply?: string;
+}
+
+function readDelivered(env: NodeJS.ProcessEnv, key: string): Delivered[] {
+  try {
+    const list = JSON.parse(readFileSync(deliveredFile(env, key), "utf8")) as unknown;
+    // Older CLIs kept only the ids.
+    return Array.isArray(list) ? list.flatMap((x) => (typeof x === "string" ? [{ id: x, at: 0 }] : typeof x?.id === "string" ? [x as Delivered] : [])) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Changes the list under a lock: a session's Stop hook and its waiter run at the same time. Returns the new one. */
+function changeDelivered(env: NodeJS.ProcessEnv, key: string, change: (list: Delivered[]) => Delivered[]): Delivered[] {
+  const file = deliveredFile(env, key);
+  return withFileLock(file.replace(/json$/, "lock"), () => {
+    const list = change(readDelivered(env, key));
+    if (list.length) writeFileAtomic(file, JSON.stringify(list), 0o600);
+    else rmSync(file, { force: true });
+    return list;
+  });
+}
+
 /** Notes directives handed to the session, so the turn's end can answer them if the agent didn't. */
-export function noteDelivered(env: NodeJS.ProcessEnv, key: string, list: InboxResponse["directives"]): void {
+export function noteDelivered(env: NodeJS.ProcessEnv, key: string, list: InboxResponse["directives"], now = Date.now()): void {
   if (!list?.length) return;
   try {
-    const file = deliveredFile(env, key);
-    const ids = new Set([...takeDelivered(env, key, false), ...list.map((d) => d.id)]);
-    mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
-    writeFileSync(file, JSON.stringify([...ids]));
+    const ids = new Set(list.map((d) => d.id));
+    changeDelivered(env, key, (before) => [...before.filter((d) => !ids.has(d.id)), ...[...ids].map((id) => ({ id, at: now }))]);
   } catch {
     /* the agent can still answer with reply_directive */
   }
 }
 
-/** The directives handed to the session since the last turn ended, and forgets them (unless `clear` is false). */
-export function takeDelivered(env: NodeJS.ProcessEnv, key: string, clear = true): string[] {
-  const file = deliveredFile(env, key);
-  try {
-    const ids = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    if (clear) rmSync(file, { force: true });
-    return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
+/**
+ * Sends the answers to delivered directives. `ended` is a turn that just ended: its reply answers the directives the
+ * session got before that, not one its waiter took since. `post` says whether the hub is done with an answer; the
+ * others are kept, with their own reply, for the next hook.
+ */
+export async function answerDelivered(env: NodeJS.ProcessEnv, key: string, ended: { reply: string; at: number } | undefined, post: (id: string, reply: string) => Promise<boolean>): Promise<void> {
+  if (!readDelivered(env, key).length) return;
+  const list = ended ? changeDelivered(env, key, (all) => all.map((d) => (d.reply === undefined && d.at <= ended.at ? { ...d, reply: ended.reply } : d))) : readDelivered(env, key);
+  for (const { id, reply } of list) {
+    if (reply !== undefined && (await post(id, reply))) changeDelivered(env, key, (all) => all.filter((d) => d.id !== id));
   }
 }
 
@@ -228,6 +263,7 @@ const WOKEN =
   "Agent Hub woke this session while it was idle, so the user may be away. Handle these as the Agent Hub rules say: answer questions and do reviews read-only, and complete them; leave a handoff, or anything that would run commands, push, merge or touch secrets, for the user and say so.";
 
 export async function wait(opts: WaitOptions, deps: WaitDeps): Promise<WaitResult> {
+  if (inSubagent(opts.payload)) return NOTHING;
   const env = deps.env ?? process.env;
   const fetchFn = deps.fetch ?? fetch;
   const now = deps.now ?? Date.now;
@@ -252,13 +288,17 @@ export async function wait(opts: WaitOptions, deps: WaitDeps): Promise<WaitResul
   const claim = claimFile(env, key);
   mkdirSync(join(claim, ".."), { recursive: true, mode: 0o700 });
   writeFileSync(claim, JSON.stringify({ id, pid: process.pid, at: now() }));
-  const holds = () => {
+  const alive = deps.alive ?? processAlive;
+  const orphaned = () => (deps.parents ?? []).some((pid) => !alive(pid));
+  const claimed = () => {
     try {
       return (JSON.parse(readFileSync(claim, "utf8")) as { id: string }).id === id;
     } catch {
       return false;
     }
   };
+
+  const holds = () => claimed() && !orphaned();
 
   const ac = new AbortController();
   const stop = () => ac.abort();
@@ -317,13 +357,14 @@ export async function wait(opts: WaitOptions, deps: WaitDeps): Promise<WaitResul
             if (data.directives?.length && holds()) {
               const all = mergeInbox(takePending(env, key), data);
               const rest = formatInbox(all);
-              noteDelivered(env, key, all.directives);
+              noteDelivered(env, key, all.directives, now());
               return { code: 2, text: [formatDirectives(all.directives), rest && `${rest}\n${wokenNotice(act)}`].filter(Boolean).join("\n") };
             }
             if (wakes && holds()) return { code: 2, text: `${formatInbox(mergeInbox(takePending(env, key), data))}\n${wokenNotice(act)}` };
             // The stream has moved past these, so they wait on disk for the next notice
             // (or the wake), written at once so a prompt arriving now finds them.
             addPending(env, key, data);
+            if (!holds()) return NOTHING;
           } else if (ev.event === "end") {
             const { reason } = JSON.parse(ev.data) as { reason: string };
             if (reason === "left" || reason === "replaced" || reason === "revoked") return NOTHING;
@@ -340,7 +381,7 @@ export async function wait(opts: WaitOptions, deps: WaitDeps): Promise<WaitResul
     clearInterval(check);
     opts.signal?.removeEventListener("abort", stop);
     ac.abort();
-    if (holds()) rmSync(claim, { force: true });
+    if (claimed()) rmSync(claim, { force: true });
   }
 }
 

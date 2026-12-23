@@ -8,9 +8,10 @@ import { deliverToKimi, kimiServers } from "../src/cli/kimi.js";
 import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { notify, notifyHook, sessionKey, type NotifyFormat } from "../src/cli/notify.js";
-import { actSetting, claimFile, directivesOn, releaseWaiter, wait, wakeMode, wakeSetting } from "../src/cli/wait.js";
+import { actSetting, claimFile, directivesOn, releaseWaiter, takePending, wait, wakeMode, wakeSetting } from "../src/cli/wait.js";
 import { writeSettings } from "../src/cli/settings.js";
 import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { presenceOf } from "../src/messages/card.js";
 import { migrate } from "../src/db/migrate.js";
 import { PgStore } from "../src/db/pg-store.js";
@@ -44,9 +45,13 @@ const dev = new DevTokenAuthenticator(
 );
 // Lets a test take a token away while its stream is open.
 const revokedTokens = new Set<string>();
+// Lets a test hold a request's sign-in check, as a slow database does.
+let hold: Promise<void> | undefined;
 const auth: Authenticator = {
-  authenticate: (req: IncomingMessage) =>
-    revokedTokens.has((req.headers.authorization ?? "").slice(7)) ? Promise.resolve(null) : dev.authenticate(req),
+  authenticate: async (req: IncomingMessage) => {
+    await hold;
+    return revokedTokens.has((req.headers.authorization ?? "").slice(7)) ? null : dev.authenticate(req);
+  },
 };
 const joins = new JoinService({
   config,
@@ -205,6 +210,87 @@ describe("inbox stream", () => {
     expect(await t.next()).toEqual({ event: "end", data: { reason: "shutdown" } });
   });
 
+  it("doesn't keep a stream for a client that hung up before it opened", async () => {
+    const before = streams.size;
+    let release!: () => void;
+    hold = new Promise((r) => (release = r));
+    try {
+      // More than one person may hold open, so leaked ones would lock them out.
+      const calls = Array.from({ length: MAX_STREAMS_PER_USER + 1 }, () => {
+        const ac = new AbortController();
+        const call = fetch(`${hub}/api/stream?project=github.com/acme/shop&agent_name=main`, { headers: { Authorization: "Bearer dev-alice" }, signal: ac.signal }).catch(() => undefined);
+        return { ac, call };
+      });
+      await new Promise((r) => setTimeout(r, 100));
+      for (const c of calls) c.ac.abort();
+      await Promise.all(calls.map((c) => c.call));
+      await new Promise((r) => setTimeout(r, 100));
+    } finally {
+      release();
+      hold = undefined;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    expect(streams.size).toBe(before);
+  });
+
+  it("leaves a directive queued, and messages new, when the client hangs up while they're being read", async () => {
+    const a = await joins.join(bob, { remote: "github.com/acme/shop", agentName: "hangup" });
+    await messages.inbox(await messages.agent(bob, a.handle));
+    const agent = (await store.getAgentByHandle(a.handle))!;
+    const now = new Date();
+    const directive = async (id: string) => {
+      await store.insertDirective({ id, userId: bob.id, projectKey: agent.projectKey, agentName: "hangup", via: "hooks", text: "Rebase.", state: "queued", createdAt: now, updatedAt: now, expiresAt: new Date(now.getTime() + 3600e3) });
+      return async () => (await store.getDirective(id))?.state;
+    };
+    const query = { project: "github.com/acme/shop", agent_name: "hangup", directives: "1" };
+    const settle = () => new Promise((r) => setTimeout(r, 150));
+
+    // It hangs up while the hub reads the agent's messages, before anything is taken.
+    const first = await directive("dir_hang1");
+    await messages.send(aliceAgent, { to: "bob/shop/hangup", type: "question", subject: "Still new?" });
+    const listEvents = store.listEvents.bind(store);
+    let s!: Awaited<ReturnType<typeof open>>;
+    const opened = new Promise<void>((ready) => {
+      store.listEvents = async (...q) => {
+        store.listEvents = listEvents;
+        await new Promise((r) => setTimeout(r, 50));
+        s.close();
+        await settle();
+        ready();
+        return listEvents(...q);
+      };
+    });
+    s = await open("dev-bob", query);
+    await opened;
+    await settle();
+    expect(await first()).toBe("queued");
+    expect((await messages.footer((await store.getAgentByHandle(a.handle))!))?.new_messages).toBe(1);
+
+    // It hangs up just after the directive was taken: it goes back.
+    const updateDirective = store.updateDirective.bind(store);
+    const taken = new Promise<void>((ready) => {
+      store.updateDirective = async (...q) => {
+        store.updateDirective = updateDirective;
+        const d = await updateDirective(...q);
+        await new Promise((r) => setTimeout(r, 50));
+        s.close();
+        await settle();
+        ready();
+        return d;
+      };
+    });
+    s = await open("dev-bob", query);
+    await taken;
+    await settle();
+    expect(await first()).toBe("queued");
+
+    // The next one to connect gets it.
+    s = await open("dev-bob", query);
+    expect((await s.next())!.data).toMatchObject({ directives: [{ id: "dir_hang1", text: "Rebase." }] });
+    s.close();
+    await messages.leave((await store.getAgentByHandle(a.handle))!);
+  });
+
   it("ends with the reason when the agent leaves", async () => {
     const s = await open("dev-bob", { project: "github.com/acme/shop", agent_name: "reviewer" });
     await messages.leave(await messages.agentForHook(bob, { project: "github.com/acme/shop", agentName: "reviewer" }));
@@ -359,7 +445,7 @@ describe("agenthub wait", () => {
     const now = new Date();
     const agent = (await store.listAgentsByUser(bob.id)).find((a) => a.name === "noticed")!;
     await store.insertDirective({ id: id2, userId: bob.id, projectKey: agent.projectKey, agentName: "noticed", via: "hooks", text: "Then push the branch.", state: "queued", createdAt: now, updatedAt: now, expiresAt: new Date(now.getTime() + 3600e3) });
-    const stop = await notify({ format: "codex", event: "stop", payload: { last_assistant_message: "Rebased on main; fixed 3 conflicts." } }, { store: deps.store, env: { ...deps.env, AGENTHUB_WAKE: "0" }, remotes: deps.remotes });
+    const stop = await notify({ format: "codex", event: "stop", payload: { last_assistant_message: "Rebased on main; fixed 3 conflicts." } }, { store: deps.store, env: { ...deps.env, AGENTHUB_WAKE: "0" }, remotes: deps.remotes, now: later });
     expect(JSON.parse(stop)).toMatchObject({ decision: "block" });
     expect(JSON.parse(stop).reason).toContain("Then push the branch.");
     // That turn's end answered the one handed over before it, with the turn's last reply; not the one it just handed
@@ -368,8 +454,41 @@ describe("agenthub wait", () => {
     expect((await store.getDirective(id2))?.state).toBe("delivered");
     // An answer the agent gave itself with reply_directive stays, whatever the turn's last reply says.
     await launchers.replyDirective(agent, id2, "Pushed agenthub/rebase.");
-    await notify({ format: "codex", event: "stop", payload: { last_assistant_message: "All done." } }, { store: deps.store, env: { ...deps.env, AGENTHUB_WAKE: "0" }, remotes: deps.remotes });
+    await notify({ format: "codex", event: "stop", payload: { last_assistant_message: "All done." } }, { store: deps.store, env: { ...deps.env, AGENTHUB_WAKE: "0" }, remotes: deps.remotes, now: later });
     expect(await store.getDirective(id2)).toMatchObject({ state: "done", reply: "Pushed agenthub/rebase." });
+  });
+
+  it("stops when the harness is gone, and keeps a message that came too late for it", async () => {
+    const { deps, env, key, sender } = await setup("orphan");
+    let running = true;
+    const watched = { ...deps, parents: [4242], alive: () => running };
+    const done = wait({ maxMs: 5000 }, watched);
+    await settle();
+    running = false;
+    expect(await done).toEqual({ code: 0, text: "" });
+    expect(existsSync(claimFile(env, key))).toBe(false);
+
+    // Gone between two checks: nobody is left to wake, so the message waits for when the session is resumed.
+    running = true;
+    const late = wait({ maxMs: 5000 }, { ...watched, claimCheckMs: 60_000 });
+    await settle();
+    running = false;
+    await messages.send(sender, { to: "bob/shop/orphan", type: "question", subject: "still there?", body: "?" });
+    expect(await late).toEqual({ code: 0, text: "" });
+    expect(takePending(env, key)?.messages.map((m) => m.subject)).toEqual(["still there?"]);
+  });
+
+  it("watches the harness behind the shells that run a hook", async () => {
+    // This process stands in for the harness: node, then sh, then sh, then the hook.
+    const src = new URL("../src/cli/keepalive.ts", import.meta.url).href;
+    const hook = `const { harnessParents } = await import(${JSON.stringify(src)}); process.stdout.write(JSON.stringify(harnessParents()));`;
+    const child = spawn("sh", ["-c", 'sh -c \'"$0" --import tsx --input-type=module -e "$1"; :\' "$0" "$1"; :', process.execPath, hook], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    await new Promise((r) => child.on("close", r));
+    const pids = JSON.parse(out) as number[];
+    expect(pids).toHaveLength(3);
+    expect(pids.slice(1)).toEqual([child.pid, process.pid]);
   });
 
   it("with wake ask, wakes the agent but has it ask the user before acting", async () => {
@@ -600,6 +719,17 @@ describe.skipIf(!dbUrl)("postgres change feed", () => {
     await pgStore.addEvent({ projectKey: "github:stream-e2e", kind: "agent_joined", agentId: "alice/shop/main", summary: "joined", createdAt: new Date() });
     for (let i = 0; i < 50 && !seen.length; i++) await new Promise((r) => setTimeout(r, 20));
     expect(seen).toEqual(["shop"]);
+    // Handing a message over makes it new to somebody else, so that signals too; closing one doesn't.
+    const at = new Date();
+    const later = new Date(at.getTime() + 3600e3);
+    await pgStore.insertMessage({ id: "msg_feed", projectKey: "github:stream-e2e", fromAgentId: "a/shop/x", fromUserId: "u", to: "b/shop/y", toKind: "agent", toValue: "b/shop/y", type: "fyi", priority: "low", subject: "s", body: "", refs: {}, status: "pending", declinedBy: [], threadId: "t", createdAt: at, expiresAt: later });
+    for (let i = 0; i < 50 && seen.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    await pgStore.handOverMessages("github:stream-e2e", "b/shop/y", "b");
+    for (let i = 0; i < 50 && seen.length < 3; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(seen.length).toBe(3);
+    await pgStore.updateMessage("msg_feed", { statuses: ["pending"] }, { status: "done", closedAt: at });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(seen.length).toBe(3);
     off();
     await pgFeed.close();
     await pool.end();

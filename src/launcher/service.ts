@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { ownerOf, presenceOf } from "../messages/card.js";
 import type { Message } from "../messages/types.js";
 import type { ActivityEntry, Agent, Approval, AutoStart, Directive, DirectiveState, LauncherCommand, Machine, MachineHarness, Project, Store, TriggerEvent, User, Worker, WorkerLogEvent, WorkerState } from "../projects/store.js";
+import { showHidden } from "./visible.js";
 
 /** A machine counts as online while its launcher's stream has pinged within this long (three pings). */
 export const ONLINE_MS = 90_000;
@@ -191,9 +192,10 @@ export class LauncherService {
   /**
    * Registers this launcher's machine, or updates it. A known machine id taken over by a new credential of the same
    * person (they signed the launcher in again) is rebound to it, and the old credential is revoked, so a machine
-   * never has two.
+   * never has two. `ended`: of the workers its launcher listed, those the hub counts as ended, for it to stop if they
+   * still run there.
    */
-  async register(user: User, input: RegisterInput): Promise<{ machine: Machine; projects: string[]; checkouts: Array<{ remote: string; project_id: string }> }> {
+  async register(user: User, input: RegisterInput): Promise<{ machine: Machine; projects: string[]; checkouts: Array<{ remote: string; project_id: string }>; ended: string[] }> {
     const familyId = launcherFamily(user);
     const now = this.now();
     const harnesses = cleanHarnesses(input.harnesses);
@@ -215,21 +217,23 @@ export class LauncherService {
     }
     await this.o.store.putMachine(machine);
     if (replaced) await this.o.revokeFamily(replaced);
-    if (input.workers) await this.reconcile(machine, new Set(input.workers.filter((w) => typeof w === "string")));
-    return { machine, projects: ids, checkouts };
+    const ended = input.workers ? await this.reconcile(machine, new Set(input.workers.filter((w) => typeof w === "string"))) : [];
+    return { machine, projects: ids, checkouts, ended };
   }
 
   /**
    * Marks the machine's active workers that its launcher doesn't know as stopped: a previous launcher ran them, and
-   * it was stopped or killed. A start still waiting to be picked up is left alone.
+   * it was stopped or killed. A start still waiting to be picked up is left alone. Returns those it knows that ended.
    */
-  private async reconcile(machine: Machine, running: Set<string>): Promise<void> {
+  private async reconcile(machine: Machine, running: Set<string>): Promise<string[]> {
     const pending = new Set((await this.o.store.pendingCommands(machine.id, this.now())).filter((c) => c.kind === "start").map((c) => c.workerId));
+    const ended: string[] = [];
     for (const w of await this.o.store.listMachineWorkers(machine.id)) {
+      if (!ACTIVE.includes(w.state) && running.has(w.id)) ended.push(w.id);
       if (!ACTIVE.includes(w.state) || running.has(w.id) || pending.has(w.id)) continue;
-      await this.o.store.putWorker({ ...w, state: "stopped", error: w.error ?? "its launcher no longer runs it", updatedAt: this.now() });
-      await this.ended(w, "stopped");
+      await this.end(w, "stopped", w.error ?? "its launcher no longer runs it");
     }
+    return ended;
   }
 
   // ------------------------------------------------------------ workers
@@ -475,14 +479,14 @@ export class LauncherService {
       throw new LauncherError("INVALID_REQUEST", "state is working, waiting_approval, idle, stopped or failed");
     }
     if (worker.state === "stopped" || worker.state === "failed") return worker;
-    const next: Worker = {
-      ...worker,
-      state: e.state,
-      ...(typeof e.reply === "string" ? { reply: e.reply.slice(0, MAX_REPLY) } : {}),
-      ...(typeof e.error === "string" ? { error: clean(e.error, 500) } : {}),
-      updatedAt: this.now(),
-    };
-    await this.o.store.putWorker(next);
+    const next = await this.o.store.updateWorker(
+      worker.id,
+      ACTIVE,
+      { state: e.state, ...(typeof e.reply === "string" ? { reply: e.reply.slice(0, MAX_REPLY) } : {}), ...(typeof e.error === "string" ? { error: clean(e.error, 500) } : {}) },
+      this.now(),
+    );
+    // It ended meanwhile: its launcher hears that instead, and stops it.
+    if (!next) return (await this.o.store.getWorker(worker.id)) ?? { ...worker, state: "stopped" };
     // A turn ends on the move into idle; another idle report is the same turn.
     if (e.state === "idle" && worker.state !== "idle") await this.logEvent(next, "replied");
     if (e.state === "stopped" || e.state === "failed") await this.ended(next, e.state);
@@ -507,6 +511,11 @@ export class LauncherService {
     await this.o.store.audit({ actorUserId: worker.userId, action: "worker.stop.auto", target: worker.id, ...(worker.projectKey ? { projectKey: worker.projectKey } : {}), at: this.now() });
   }
 
+  /** Marks a running worker ended, unless it already is: of two ends that cross, only the first counts. */
+  private async end(w: Worker, how: "stopped" | "failed", error: string, from: readonly WorkerState[] = ACTIVE): Promise<void> {
+    if (await this.o.store.updateWorker(w.id, from, { state: how, error }, this.now())) await this.ended(w, how);
+  }
+
   /**
    * A worker ended: its open questions close (it can't use an answer), and its agent leaves the project, as a session
    * does when it ends. Its own token stopped working with it, so its hooks can't say goodbye themselves. A worker
@@ -519,10 +528,10 @@ export class LauncherService {
     if (!w.projectKey) return;
     const agent = await this.o.store.getAgent(w.userId, w.projectKey, w.agentName);
     if (!agent) return;
-    await this.o.store.addEvent({ projectKey: agent.projectKey, kind: "agent_left", agentId: agent.agentId, summary: `${agent.agentId} left (its worker ended)`, createdAt: now });
     await this.o.store.retireHandle(agent.handle, "left");
     await this.o.store.deleteAgent(agent.handle);
     await this.o.store.handOverMessages(agent.projectKey, agent.agentId, ownerOf(agent));
+    await this.o.store.addEvent({ projectKey: agent.projectKey, kind: "agent_left", agentId: agent.agentId, summary: `${agent.agentId} left (its worker ended)`, createdAt: now });
   }
 
   /**
@@ -877,19 +886,26 @@ export class LauncherService {
     const machine = await this.ownMachine(user, machineId);
     const worker = await this.o.store.getWorker(input.workerId);
     if (!worker || worker.machineId !== machine.id || !ACTIVE.includes(worker.state)) throw new LauncherError("WORKER_UNKNOWN", `machine ${machine.id} runs no worker ${input.workerId}`);
+    // The launcher does this too, but an older one doesn't. Too long is no answer at all, as there: never cut.
+    const summary = showHidden(typeof input.summary === "string" ? input.summary : "");
+    if (summary.length > MAX_SUMMARY) throw new LauncherError("INVALID_REQUEST", `the approval's summary is too long (over ${MAX_SUMMARY} characters)`);
     const now = this.now();
     const approval: Approval = {
       id: `apr_${randomBytes(9).toString("base64url")}`,
       userId: worker.userId,
       workerId: worker.id,
       tool: clean(input.tool, 80) || "a tool",
-      summary: typeof input.summary === "string" ? input.summary.slice(0, MAX_SUMMARY) : "",
+      summary,
       state: "pending",
       createdAt: now,
       deadline: new Date(now.getTime() + APPROVAL_TTL_MS),
     };
     await this.o.store.insertApproval(approval);
-    await this.o.store.putWorker({ ...worker, state: "waiting_approval", updatedAt: now });
+    if (!(await this.o.store.updateWorker(worker.id, ACTIVE, { state: "waiting_approval" }, now))) {
+      // It ended meanwhile, so nobody is asked.
+      await this.o.store.closeWorkerApprovals(worker.id, now);
+      throw new LauncherError("WORKER_UNKNOWN", `machine ${machine.id} runs no worker ${worker.id}`);
+    }
     await this.logEvent(worker, "needs_approval", approval.id);
     return approval;
   }
@@ -958,7 +974,8 @@ export class LauncherService {
   }
 
   /**
-   * Fails workers whose start, and directives whose delivery, nobody picked up in time, and expires old directives.
+   * Fails workers whose start, and directives whose delivery, nobody picked up in time, ends those whose stop nobody
+   * did (their machine is gone; if it comes back with them, `register` tells it), and expires old directives.
    * Safe to call often, from any hub instance.
    */
   async expire(): Promise<void> {
@@ -966,12 +983,13 @@ export class LauncherService {
       if (c.kind === "directive" && typeof c.payload.directive_id === "string") {
         await this.o.store.updateDirective(c.payload.directive_id, ["queued"], { state: "failed", error: "its machine didn't pick it up in time" }, this.now());
       }
-      if (c.kind !== "start") continue;
+      if (c.kind !== "start" && c.kind !== "stop") continue;
       const w = await this.o.store.getWorker(c.workerId);
-      if (w?.state === "starting") {
-        await this.o.store.putWorker({ ...w, state: "failed", error: "its machine didn't pick up the start in time", updatedAt: this.now() });
-        await this.ended(w, "failed");
+      if (c.kind === "stop") {
+        if (w) await this.end(w, "stopped", w.error ?? "its machine didn't pick up the stop in time");
+        continue;
       }
+      if (w) await this.end(w, "failed", "its machine didn't pick up the start in time", ["starting"]);
     }
     await this.o.store.expireDirectives(this.now());
     // An approval nobody answered is no: the launcher hears it, if its own clock hasn't already said so.
@@ -1103,8 +1121,7 @@ export class LauncherService {
     // Its launcher can't report any more, so its workers end here. The launcher stops them when its stream ends.
     for (const w of await this.o.store.listMachineWorkers(machine.id)) {
       if (!ACTIVE.includes(w.state)) continue;
-      await this.o.store.putWorker({ ...w, state: "stopped", error: w.error ?? "its machine was disconnected", updatedAt: this.now() });
-      await this.ended(w, "stopped");
+      await this.end(w, "stopped", w.error ?? "its machine was disconnected");
     }
     return revoked;
   }

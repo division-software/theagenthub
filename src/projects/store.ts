@@ -8,7 +8,7 @@ import type {
   NewMessage,
 } from "../messages/types.js";
 import { workerFeedKey } from "../messages/changes.js";
-import { OPEN_STATUSES } from "../messages/types.js";
+import { CLAIMABLE, OPEN_STATUSES } from "../messages/types.js";
 import type { AccessLevel } from "../providers/types.js";
 
 /**
@@ -332,6 +332,20 @@ export interface Agent {
   messageCursor?: number | undefined;
 }
 
+/** What a live agent's own calls change. Fields left out keep their value, so calls that overlap don't undo each other. */
+export interface AgentPatch {
+  leaseExpiresAt?: Date;
+  lastSeen?: Date;
+  lastActive?: Date;
+  idle?: boolean;
+  offlineNotified?: boolean;
+  /** Cursors only move forward: a lower one is ignored. */
+  eventCursor?: number;
+  messageCursor?: number;
+  /** Card fields to set; the others stay. */
+  card?: Record<string, unknown>;
+}
+
 /** A message's routing only: the admin panel draws who talks to whom, never what they said. */
 export type Traffic = Pick<Message, "fromAgentId" | "toKind" | "toValue" | "claimedBy" | "type" | "status" | "createdAt">;
 
@@ -341,14 +355,26 @@ export interface Store {
   listLinkedAccounts(userId: string): Promise<LinkedAccount[]>;
 
   getProjectByKey(key: string): Promise<Project | undefined>;
+  /** The project at a path, or once there. When a new repo took over a renamed one's path, the one there now. */
   getProjectByAlias(projectId: string): Promise<Project | undefined>;
+  /** Writes the whole project. For a project that exists, use the two updates below: each leaves the other's fields alone. */
   upsertProject(p: Project): Promise<void>;
+  /**
+   * Records where the code host says the repo is now and whether it's public. The path becomes this project's alone:
+   * another one that had it was renamed or deleted. Undefined when there's no such project.
+   */
+  updateProjectRepo(key: string, projectId: string, isPublic: boolean): Promise<Project | undefined>;
+  /** Changes who may join. Undefined when there's no such project. */
+  updateProjectSettings(key: string, change: Partial<Pick<Project, "membershipMode" | "minAccess">>): Promise<Project | undefined>;
   /** Every project on the hub, oldest first. For the operator's admin panel. */
   listProjects(): Promise<Project[]>;
 
   getMembership(userId: string, projectKey: string): Promise<Membership | undefined>;
   putMembership(m: Membership): Promise<void>;
   hasInvite(projectKey: string, login: string): Promise<boolean>;
+  /** The same, only for an invite from before invites kept the exact username (see `isInvited`). */
+  hasOldInvite(projectKey: string, login: string): Promise<boolean>;
+  /** Stores the exact username; one stored before exact matching becomes exact. */
   addInvite(projectKey: string, login: string): Promise<void>;
   deleteInvite(projectKey: string, login: string): Promise<void>;
   listInvites(projectKey: string): Promise<string[]>;
@@ -360,7 +386,10 @@ export interface Store {
 
   getAgent(userId: string, projectKey: string, name: string): Promise<Agent | undefined>;
   getAgentByHandle(handle: string): Promise<Agent | undefined>;
+  /** Places an agent on a project, for a join. Everything else goes through `updateAgent`, which can't bring one back. */
   putAgent(a: Agent): Promise<void>;
+  /** Changes a live agent; undefined, and nothing written, when no agent has this handle any more. */
+  updateAgent(handle: string, patch: AgentPatch): Promise<Agent | undefined>;
   /** Marks a handle as replaced by a newer join with the same name. */
   retireHandle(handle: string, reason: RetiredReason): Promise<void>;
   handleRetiredReason(handle: string): Promise<RetiredReason | undefined>;
@@ -379,8 +408,8 @@ export interface Store {
   removeProject(key: string): Promise<RemovedProject | undefined>;
   listAgents(projectKey: string): Promise<Agent[]>;
   listAgentsByUser(userId: string): Promise<Agent[]>;
-  /** Agents not seen since `before` that haven't had `agent_left` published yet. */
-  listStaleAgents(before: Date): Promise<Agent[]>;
+  /** Marks agents not seen since `before` as offline (`offlineNotified`), each once, and returns them. */
+  markStaleAgents(before: Date): Promise<Agent[]>;
   listMemberships(userId: string): Promise<Membership[]>;
 
   getMachine(id: string): Promise<Machine | undefined>;
@@ -398,6 +427,8 @@ export interface Store {
 
   getWorker(id: string): Promise<Worker | undefined>;
   putWorker(w: Worker): Promise<void>;
+  /** Changes a worker that's in one of the states `from`, at once: undefined, and no change, when it isn't. */
+  updateWorker(id: string, from: readonly WorkerState[], patch: Partial<Pick<Worker, "state" | "reply" | "error">>, at: Date): Promise<Worker | undefined>;
   /** A user's workers, newest first, at most `limit`. */
   listWorkers(userId: string, limit: number): Promise<Worker[]>;
   listMachineWorkers(machineId: string): Promise<Worker[]>;
@@ -477,18 +508,23 @@ export interface Store {
   getMessage(id: string): Promise<Message | undefined>;
   /** Applies the patch only if the message still matches the condition; returns the updated message. */
   updateMessage(id: string, cond: MessageCondition, patch: MessagePatch): Promise<Message | undefined>;
-  /** Open messages in the project whose address could match this agent, oldest first. */
+  /** Open messages in the project whose address could match this agent, except its own and its person's, oldest first. */
   listInbox(projectKey: string, q: InboxQuery): Promise<Message[]>;
   /** Open messages this agent sent. */
   listSent(projectKey: string, fromAgentId: string): Promise<Message[]>;
   listThread(threadId: string): Promise<Message[]>;
   /** Who sent what to whom in a project since `since`, newest first, without subjects or bodies. For the admin panel. */
   listTraffic(projectKey: string, since: Date, limit: number): Promise<Traffic[]>;
-  /** Marks open messages past their expiry as expired and returns them. */
-  expireMessages(now: Date): Promise<Message[]>;
+  /** Closes a message with its reply to the sender: both are stored, or neither. Undefined if it no longer matches. */
+  closeMessage(id: string, cond: MessageCondition, patch: MessagePatch, reply: NewMessage): Promise<{ message: Message; reply: Message } | undefined>;
+  /** Marks open fyis and replies past their expiry as expired, and returns how many. Requests need `closeMessage`. */
+  expireMessages(now: Date): Promise<number>;
+  /** Open requests past their expiry, whose senders are still to be told, oldest first. */
+  listExpiredRequests(now: Date, limit: number): Promise<Message[]>;
   /**
    * An agent left: its open direct messages go to its person instead (as if sent to `@owner`), and requests it had
-   * claimed go back to the pool, so nothing waits on an agent that's gone. Returns how many messages changed.
+   * claimed go back to the pool, so nothing waits on an agent that's gone. They're new to whoever gets them now, in the
+   * order they were sent. Returns how many messages changed.
    */
   handOverMessages(projectKey: string, agentId: string, owner: string): Promise<number>;
   /**
@@ -509,6 +545,7 @@ export interface Store {
 export function matchesCondition(m: Message, cond: MessageCondition): boolean {
   if (!cond.statuses.includes(m.status)) return false;
   if (cond.claimedBy !== undefined && m.claimedBy !== cond.claimedBy) return false;
+  if (cond.declines !== undefined && m.declinedBy.length !== cond.declines) return false;
   if (cond.claimExpiredBefore && !(m.claimExpiresAt && m.claimExpiresAt <= cond.claimExpiredBefore)) return false;
   return true;
 }
@@ -545,6 +582,8 @@ export class MemoryStore implements Store {
   projects = new Map<string, Project>();
   memberships = new Map<string, Membership>();
   invites = new Set<string>();
+  /** The keys of `invites` from before they kept the exact username. */
+  private oldInvites = new Set<string>();
   agents = new Map<string, Agent>();
   machines = new Map<string, Machine>();
   workers = new Map<string, Worker>();
@@ -569,9 +608,16 @@ export class MemoryStore implements Store {
   }
   async addInvite(projectKey: string, login: string) {
     this.invites.add(`${projectKey}|${login}`);
+    this.oldInvites.delete(`${projectKey}|${login}`);
+  }
+  /** An invite as hubs stored it before exact matching, for tests. */
+  addOldInvite(projectKey: string, login: string) {
+    this.invites.add(`${projectKey}|${login}`);
+    this.oldInvites.add(`${projectKey}|${login}`);
   }
   async deleteInvite(projectKey: string, login: string) {
     this.invites.delete(`${projectKey}|${login}`);
+    this.oldInvites.delete(`${projectKey}|${login}`);
   }
   async listInvites(projectKey: string) {
     return [...this.invites].filter((k) => k.startsWith(`${projectKey}|`)).map((k) => k.slice(projectKey.length + 1));
@@ -593,11 +639,26 @@ export class MemoryStore implements Store {
     return this.projects.get(key);
   }
   async getProjectByAlias(projectId: string) {
-    for (const p of this.projects.values()) if (p.aliases.includes(projectId)) return p;
-    return undefined;
+    const now = (p: Project) => (p.projectId === projectId ? 1 : 0);
+    return [...this.projects.values()].filter((p) => p.aliases.includes(projectId)).sort((a, b) => now(b) - now(a) || b.createdAt.getTime() - a.createdAt.getTime())[0];
   }
   async upsertProject(p: Project) {
     this.projects.set(p.key, { ...p, aliases: [...p.aliases] });
+  }
+  async updateProjectRepo(key: string, projectId: string, isPublic: boolean) {
+    const p = this.projects.get(key);
+    if (!p) return undefined;
+    for (const [k, o] of this.projects) if (k !== key && o.aliases.includes(projectId)) this.projects.set(k, { ...o, aliases: o.aliases.filter((a) => a !== projectId) });
+    const next = { ...p, projectId, isPublic, aliases: p.aliases.includes(projectId) ? p.aliases : [...p.aliases, projectId] };
+    this.projects.set(key, next);
+    return next;
+  }
+  async updateProjectSettings(key: string, change: Partial<Pick<Project, "membershipMode" | "minAccess">>) {
+    const p = this.projects.get(key);
+    if (!p) return undefined;
+    const next = { ...p, membershipMode: change.membershipMode ?? p.membershipMode, minAccess: change.minAccess ?? p.minAccess };
+    this.projects.set(key, next);
+    return next;
   }
   async listProjects() {
     return [...this.projects.values()].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
@@ -610,6 +671,9 @@ export class MemoryStore implements Store {
   }
   async hasInvite(projectKey: string, login: string) {
     return this.invites.has(`${projectKey}|${login}`);
+  }
+  async hasOldInvite(projectKey: string, login: string) {
+    return this.oldInvites.has(`${projectKey}|${login}`);
   }
   async deleteMembership(userId: string, projectKey: string) {
     this.memberships.delete(`${userId}|${projectKey}`);
@@ -629,6 +693,16 @@ export class MemoryStore implements Store {
   }
   async putAgent(a: Agent) {
     this.agents.set(`${a.userId}|${a.projectKey}|${a.name}`, a);
+  }
+  async updateAgent(handle: string, patch: AgentPatch) {
+    // Read and written with nothing awaited between, so calls that overlap don't undo each other.
+    const a = [...this.agents.values()].find((x) => x.handle === handle);
+    if (!a) return undefined;
+    const given = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+    const next: Agent = { ...a, ...given, card: { ...a.card, ...patch.card } };
+    for (const k of ["eventCursor", "messageCursor"] as const) if (patch[k] !== undefined) next[k] = Math.max(a[k] ?? 0, patch[k]);
+    await this.putAgent(next);
+    return next;
   }
   async retireHandle(handle: string, reason: RetiredReason) {
     this.retired.set(handle, reason);
@@ -656,7 +730,7 @@ export class MemoryStore implements Store {
       this.agents.delete(`${a.userId}|${a.projectKey}|${a.name}`);
     }
     for (const [k, m] of this.memberships) if (m.projectKey === key) this.memberships.delete(k);
-    for (const k of this.invites) if (k.startsWith(`${key}|`)) this.invites.delete(k);
+    for (const set of [this.invites, this.oldInvites]) for (const k of set) if (k.startsWith(`${key}|`)) set.delete(k);
     for (const [id, m] of this.messages) if (m.projectKey === key) this.messages.delete(id);
     this.events = this.events.filter((e) => e.projectKey !== key);
     const finished = (id: string | undefined) => !id || ["stopped", "failed"].includes(this.workers.get(id)?.state ?? "stopped");
@@ -679,8 +753,10 @@ export class MemoryStore implements Store {
   async listAgentsByUser(userId: string) {
     return [...this.agents.values()].filter((a) => a.userId === userId);
   }
-  async listStaleAgents(before: Date) {
-    return [...this.agents.values()].filter((a) => a.lastSeen < before && !a.offlineNotified);
+  async markStaleAgents(before: Date) {
+    const stale = [...this.agents.values()].filter((a) => a.lastSeen < before && !a.offlineNotified).map((a) => ({ ...a, offlineNotified: true }));
+    for (const a of stale) await this.putAgent(a);
+    return stale;
   }
   async listMemberships(userId: string) {
     return [...this.memberships.values()].filter((m) => m.userId === userId);
@@ -751,6 +827,12 @@ export class MemoryStore implements Store {
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .slice(0, limit)
       .map((d) => ({ ...d }));
+  }
+  async updateWorker(id: string, from: readonly WorkerState[], patch: Partial<Pick<Worker, "state" | "reply" | "error">>, at: Date) {
+    const w = this.workers.get(id);
+    if (!w || !from.includes(w.state)) return undefined;
+    Object.assign(w, patch, { updatedAt: at });
+    return { ...w };
   }
   async listMachineWorkers(machineId: string) {
     return [...this.workers.values()].filter((w) => w.machineId === machineId).map((w) => ({ ...w }));
@@ -929,6 +1011,7 @@ export class MemoryStore implements Store {
       .map((m) => ({ ...m, harnesses: [...m.harnesses], projectKeys: [...m.projectKeys], capabilities: [...(m.capabilities ?? [])] }));
   }
   async insertMessage(m: NewMessage) {
+    if (this.messages.has(m.id)) throw new Error(`message ${m.id} exists`);
     const msg: Message = { ...m, seq: ++this.seq, declinedBy: [...m.declinedBy] };
     this.messages.set(msg.id, msg);
     this.onChange?.(msg.projectKey);
@@ -942,12 +1025,15 @@ export class MemoryStore implements Store {
     const m = this.messages.get(id);
     if (!m || !matchesCondition(m, cond)) return undefined;
     const next = applyPatch(m, patch);
+    if (patch.reoffer) next.seq = ++this.seq;
     this.messages.set(id, next);
+    if (patch.reoffer) this.onChange?.(next.projectKey);
     return { ...next };
   }
   async listInbox(projectKey: string, q: InboxQuery) {
     return [...this.messages.values()]
       .filter((m) => m.projectKey === projectKey && OPEN_STATUSES.includes(m.status) && addressMatches(m, q) && m.seq > (q.afterSeq ?? 0))
+      .filter((m) => m.fromAgentId !== q.agentId && m.fromAgentId !== `@${q.owner}` && (m.toKind !== "all" || m.seq > (q.broadcastsAfterSeq ?? 0)))
       .sort((a, b) => a.seq - b.seq)
       .slice(0, q.limit ?? 500);
   }
@@ -964,32 +1050,49 @@ export class MemoryStore implements Store {
       .map(({ fromAgentId, toKind, toValue, claimedBy, type, status, createdAt }) => ({ fromAgentId, toKind, toValue, claimedBy, type, status, createdAt }));
   }
   async listThread(threadId: string) {
-    return [...this.messages.values()].filter((m) => m.threadId === threadId).sort((a, b) => a.seq - b.seq);
+    return [...this.messages.values()].filter((m) => m.threadId === threadId).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.seq - b.seq);
   }
   async handOverMessages(projectKey: string, agentId: string, owner: string) {
     let n = 0;
-    for (const [id, m] of this.messages) {
+    for (const [id, m] of [...this.messages].sort(([, x], [, y]) => x.seq - y.seq)) {
       if (m.projectKey !== projectKey || !OPEN_STATUSES.includes(m.status)) continue;
       const direct = m.toKind === "agent" && m.toValue === agentId;
       const held = m.status === "claimed" && m.claimedBy === agentId;
       if (!direct && !held) continue;
-      const next: Message = { ...m, ...(direct ? { toKind: "user" as const, toValue: owner, to: `@${owner}` } : {}) };
+      const next: Message = { ...m, seq: ++this.seq, ...(direct ? { toKind: "user" as const, toValue: owner, to: `@${owner}` } : {}) };
       if (held) Object.assign(next, { status: "pending", claimedBy: undefined, claimedByUserId: undefined, claimExpiresAt: undefined });
       this.messages.set(id, next);
       n++;
     }
+    if (n) this.onChange?.(projectKey);
     return n;
   }
-  async expireMessages(now: Date) {
-    const out: Message[] = [];
-    for (const m of this.messages.values()) {
-      if (OPEN_STATUSES.includes(m.status) && m.expiresAt <= now) {
-        const next = applyPatch(m, { status: "expired", closedAt: now });
-        this.messages.set(m.id, next);
-        out.push(next);
-      }
+  async closeMessage(id: string, cond: MessageCondition, patch: MessagePatch, reply: NewMessage) {
+    const before = this.messages.get(id);
+    const message = await this.updateMessage(id, cond, patch);
+    if (!message) return undefined;
+    try {
+      return { message, reply: await this.insertMessage(reply) };
+    } catch (err) {
+      this.messages.set(id, before!);
+      throw err;
     }
-    return out;
+  }
+  async expireMessages(now: Date) {
+    let n = 0;
+    for (const m of this.messages.values()) {
+      if (!OPEN_STATUSES.includes(m.status) || m.expiresAt > now || CLAIMABLE.has(m.type)) continue;
+      this.messages.set(m.id, applyPatch(m, { status: "expired", closedAt: now }));
+      n++;
+    }
+    return n;
+  }
+  async listExpiredRequests(now: Date, limit: number) {
+    return [...this.messages.values()]
+      .filter((m) => OPEN_STATUSES.includes(m.status) && m.expiresAt <= now && CLAIMABLE.has(m.type))
+      .sort((a, b) => a.seq - b.seq)
+      .slice(0, limit)
+      .map((m) => ({ ...m }));
   }
   async addEvent(e: Omit<HubEvent, "seq">) {
     const ev = { ...e, seq: ++this.seq };

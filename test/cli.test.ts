@@ -10,12 +10,13 @@ import { FileCredentialStore } from "../src/cli/credentials.js";
 import { KIMI_BEGIN, hookFile, installHooks, uninstallHooks } from "../src/cli/hooks.js";
 import { pathToFileURL } from "node:url";
 import { login } from "../src/cli/login.js";
-import { hookAgentName, notify, payloadCwd } from "../src/cli/notify.js";
+import { hookAgentName, notify, payloadCwd, sessionKey } from "../src/cli/notify.js";
 import { legacySettings, settingsCommand } from "../src/cli/settings-command.js";
-import { directivesSetting, readSettings, writeSettings } from "../src/cli/settings.js";
-import { directivesOn } from "../src/cli/wait.js";
+import { autojoinSetting, autoUpdateSetting, directivesSetting, readSettings, writeSettings } from "../src/cli/settings.js";
+import { addPending, claimFile, directivesOn, noteDelivered, wakeSetting } from "../src/cli/wait.js";
 import { keepalive, keepaliveFile, stopKeepalive, type KeepaliveTarget } from "../src/cli/keepalive.js";
 import { accessToken } from "../src/cli/session.js";
+import { launchPolicy } from "../src/cli/workers.js";
 import { MessagingService } from "../src/messages/service.js";
 import { JoinService } from "../src/projects/join.js";
 import { MemoryStore } from "../src/projects/store.js";
@@ -541,6 +542,146 @@ describe("agenthub notify against a hub", () => {
     expect(asked.pop()).not.toContain("directives=1");
   });
 
+  it("keeps a Claude Code subagent's tool calls away from the main session's messages and directives", async () => {
+    const home = tmp();
+    const creds = new FileCredentialStore(home);
+    creds.set({ hub: "http://hub.test", accessToken: "t", accessExpiresAt: FAR, refreshToken: "r" });
+    const env = { AGENTHUB_HOME: home, AGENTHUB_URL: "http://hub.test" };
+    const calls: string[] = [];
+    // A hub that hands a directive over once, as the real one does.
+    let queued = [{ id: "dir_1", text: "Run the migration", sent_at: "" }];
+    const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/providers") return Response.json({ providers: [{ canonicalBase: "github.com", remoteAliases: [] }] });
+      calls.push(`${path} ${String(init?.body ?? "")}`);
+      if (path !== "/api/inbox") return Response.json({});
+      const directives = queued;
+      queued = [];
+      return Response.json({ agent_id: "a/x", messages: [], events: [], directives });
+    }) as typeof fetch;
+    const deps = { store: creds, env, fetch: fetchFn, remotes: () => ({ origin: "git@github.com:acme/shop.git" }), branch: () => undefined };
+    const run = (payload: Record<string, unknown>) => notify({ format: "claude-code", payload: { session_id: "S", ...payload } }, deps);
+    const claim = claimFile(env, sessionKey("http://hub.test", "git@github.com:acme/shop.git", hookAgentName({ session_id: "S" }, {})));
+    mkdirSync(join(home, "cache"), { recursive: true });
+    writeFileSync(claim, "{}");
+
+    expect(await run({ hook_event_name: "PostToolUse", agent_id: "sub_1", agent_type: "Explore" })).toBe("");
+    expect(calls).toEqual([]);
+    // Nor does it end the wait of a main session that went idle meanwhile.
+    expect(existsSync(claim)).toBe(true);
+    // The main session's next tool call gets it, with no wait for the 30-second throttle. A session started with
+    // --agent has an agent_type but no agent_id: it's the main session.
+    expect(await run({ hook_event_name: "PostToolUse", agent_type: "reviewer" })).toContain("Run the migration");
+    expect(existsSync(claim)).toBe(false);
+  });
+
+  it("answers a directive with the reply of the turn that did it, and tries again when the hub couldn't take it", async () => {
+    const home = tmp();
+    const creds = new FileCredentialStore(home);
+    creds.set({ hub: "http://hub.test", accessToken: "t", accessExpiresAt: FAR, refreshToken: "r" });
+    const env = { AGENTHUB_HOME: home, AGENTHUB_URL: "http://hub.test" };
+    const key = sessionKey("http://hub.test", "git@github.com:acme/shop.git", hookAgentName({ session_id: "S" }, {}));
+    const replies: string[] = [];
+    let status = 200;
+    const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/providers") return Response.json({ providers: [{ canonicalBase: "github.com", remoteAliases: [] }] });
+      if (path === "/api/directive-reply") {
+        const b = JSON.parse(String(init!.body)) as { directive_id: string; reply: string };
+        replies.push(`${b.directive_id}: ${b.reply}`);
+        return Response.json({}, { status });
+      }
+      return Response.json({ agent_id: "a/x", messages: [], events: [] });
+    }) as typeof fetch;
+    let clock = 1_000_000;
+    const stop = (reply: string, startedAt = clock) =>
+      notify({ format: "claude-code", payload: { hook_event_name: "Stop", session_id: "S", last_assistant_message: reply } }, { store: creds, env, fetch: fetchFn, now: () => clock, startedAt, remotes: () => ({ origin: "git@github.com:acme/shop.git" }) });
+    const deliver = (id: string) => noteDelivered(env, key, [{ id, text: "x", sent_at: "" }], clock);
+
+    // Claude Code starts `agenthub wait` with this hook: it may take a queued directive before the hook gets here.
+    const started = clock;
+    clock += 200;
+    deliver("dir_1");
+    await stop("the turn before", started);
+    expect(replies).toEqual([]);
+    // The turn it started ends while the hub is down. The next turn's reply isn't the answer, this one is.
+    clock += 60_000;
+    status = 503;
+    await stop("migrated");
+    status = 200;
+    clock += 60_000;
+    deliver("dir_2");
+    clock += 1000;
+    await stop("second answer");
+    expect(replies).toEqual(["dir_1: migrated", "dir_1: migrated", "dir_2: second answer"]);
+    // Answered once; and a hub that doesn't know the directive isn't asked again.
+    await stop("later");
+    expect(replies).toHaveLength(3);
+    deliver("dir_3");
+    status = 404;
+    await stop("third");
+    await stop("later still");
+    expect(replies.slice(3)).toEqual(["dir_3: third"]);
+  });
+
+  it("shows a request its waiter kept once, not also as one that still waits", async () => {
+    const home = tmp();
+    const creds = new FileCredentialStore(home);
+    creds.set({ hub: "http://hub.test", accessToken: "t", accessExpiresAt: FAR, refreshToken: "r" });
+    const env = { AGENTHUB_HOME: home, AGENTHUB_URL: "http://hub.test" };
+    const request = (id: string) => ({ id, type: "question", from: "alice/x", subject: id, priority: "normal", claimable: true, open_request: "waiting" });
+    // Both were seen, m1 only by a waiter that didn't wake the agent for it (waking is off).
+    const inbox = { agent_id: "a/x", messages: [{ ...request("m1"), new: false }, { ...request("m2"), new: false }], events: [] };
+    addPending(env, sessionKey("http://hub.test", "git@github.com:acme/shop.git", hookAgentName({ session_id: "S" }, {})), { agent_id: "a/x", messages: [{ ...request("m1"), new: true }], events: [] });
+    const fetchFn = (async (url: string | URL | Request) =>
+      Response.json(String(url).endsWith("/api/providers") ? { providers: [{ canonicalBase: "github.com", remoteAliases: [] }] } : inbox)) as typeof fetch;
+    const out = await notify({ format: "text", event: "prompt", payload: { session_id: "S" } }, { store: creds, env, fetch: fetchFn, remotes: () => ({ origin: "git@github.com:acme/shop.git" }), branch: () => undefined });
+    expect(out.match(/\[m1/g)).toHaveLength(1);
+    expect(out).toContain("1 new message");
+    expect(out).toContain("1 request you've seen still waits");
+    expect(out.match(/\[m2/g)).toHaveLength(1);
+  });
+
+  // Again if it fails: the hook gives git a second, which a busy machine can exceed, and then it stays silent.
+  it("does nothing with a hook's payload that never arrived whole, but waits a little for a slow one", { timeout: 30_000, retry: 2 }, async () => {
+    const home = tmp();
+    const repo = tmp();
+    spawnSync("git", ["init", "-q", repo]);
+    spawnSync("git", ["-C", repo, "remote", "add", "origin", "git@github.com:acme/shop.git"]);
+    const asked: string[] = [];
+    const fake = createServer((req, res) => {
+      asked.push(req.url!);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(req.url!.endsWith("/api/providers") ? { providers: [{ canonicalBase: "github.com", remoteAliases: [] }] } : { agent_id: "a/x", messages: [], events: [] }));
+    });
+    await new Promise<void>((r) => fake.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
+    new FileCredentialStore(home).set({ hub: url, accessToken: "t", accessExpiresAt: FAR, refreshToken: "r" });
+    const env = { PATH: process.env.PATH, HOME: home, AGENTHUB_HOME: home, AGENTHUB_URL: url, AGENTHUB_CREDENTIAL_STORE: "file", AGENTHUB_KEEPALIVE: "0", AGENTHUB_NO_UPDATE_CHECK: "1" };
+    /** Runs the hook, sending the payload's end after `delay` ms, or never. */
+    const run = async (delay?: number) => {
+      asked.length = 0;
+      rmSync(join(home, "cache"), { recursive: true, force: true });
+      const child = spawn(process.execPath, ["--import", "tsx", join(import.meta.dirname, "..", "src", "cli", "index.ts"), "notify", "--format", "claude-code"], { env, cwd: join(import.meta.dirname, ".."), stdio: ["pipe", "ignore", "ignore"] });
+      child.stdin.on("error", () => {});
+      const payload = JSON.stringify({ session_id: "S", cwd: repo, hook_event_name: "PostToolUse" });
+      child.stdin.write(payload.slice(0, -5));
+      if (delay !== undefined) setTimeout(() => child.stdin.end(payload.slice(-5)), delay);
+      const code = await new Promise((r) => child.on("exit", r));
+      return { code, inbox: asked.filter((u) => u.startsWith("/api/inbox")) };
+    };
+    try {
+      const slow = await run(1200); // starting tsx takes part of this
+      expect(slow.code).toBe(0);
+      expect(slow.inbox).toHaveLength(1);
+      expect(slow.inbox[0]).toContain(`agent_name=${hookAgentName({ session_id: "S" }, {})}`);
+      // Asking without the session's name would read, and mark as seen, another session's messages.
+      expect(await run()).toEqual({ code: 0, inbox: [] });
+    } finally {
+      await new Promise((r) => fake.close(r));
+    }
+  });
+
   it("stays silent off the hub, when signed out, and on errors", async () => {
     const home = tmp();
     const creds = new FileCredentialStore(home);
@@ -604,6 +745,29 @@ describe("agenthub notify against a hub", () => {
     expect(await store.getAgentByHandle(r.handle)).toBeUndefined();
     expect(existsSync(keepaliveFile(env, started[0]!.key))).toBe(false);
 
+  });
+
+  it("starts the keepalive last, so it can't take the hook's own shell for the harness", async () => {
+    const home = tmp();
+    const creds = new FileCredentialStore(home);
+    creds.set({ hub: "http://hub.test", accessToken: "t", accessExpiresAt: FAR, refreshToken: "r" });
+    const order: string[] = [];
+    const fetchFn = (async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/providers") return Response.json({ providers: [{ canonicalBase: "github.com", remoteAliases: [] }] });
+      // Setting the branch on the card takes the hub a while, and so does the check for a newer version.
+      if (path === "/api/card" || path === "/latest") await new Promise((r) => setTimeout(r, 50));
+      order.push(path);
+      return path === "/latest" ? new Response("v0.0.1") : Response.json({ agent_id: "a/x", messages: [], events: [], card: { branch: "old" } });
+    }) as typeof fetch;
+    await notify(
+      { format: "text", event: "session-start", payload: { session_id: "S" } },
+      { store: creds, env: { AGENTHUB_HOME: home, AGENTHUB_URL: "http://hub.test" }, fetch: fetchFn, version: "0.1.0", remotes: () => ({ origin: "git@github.com:acme/shop.git" }), repoRoot: () => undefined, branch: () => "new", parents: () => [1234], startKeepalive: () => order.push("keepalive") },
+    );
+    expect(order).toContain("/api/card");
+    expect(order).toContain("/latest");
+    expect(order.at(-1)).toBe("keepalive");
+    expect(order.filter((o) => o === "keepalive")).toHaveLength(1);
   });
 
   it("keeps beating while an events stream is open, and takes the agent offline when the harness exits after it closes", async () => {
@@ -770,6 +934,17 @@ describe("agenthub hooks install", () => {
     // Codex caps SessionEnd at 3 seconds; a matcher-less PostToolUse matches every tool.
     expect(c.hooks.SessionEnd[0].hooks[0].timeout).toBe(3);
     expect(c.hooks.PostToolUse[0].matcher).toBeUndefined();
+  });
+
+  it("writes to the config folder each harness was told to use", () => {
+    const at = (h: "claude-code" | "codex" | "kimi", env: NodeJS.ProcessEnv, scope: "user" | "project" = "user") => hookFile(h, scope, "/repo", "/home", env);
+    expect(at("claude-code", { CLAUDE_CONFIG_DIR: "/cc" })).toBe(join("/cc", "settings.json"));
+    expect(at("codex", { CODEX_HOME: "/cx" })).toBe(join("/cx", "hooks.json"));
+    expect(at("kimi", { KIMI_CODE_HOME: "/km" })).toBe(join("/km", "config.toml"));
+    expect([at("claude-code", {}), at("codex", {}), at("kimi", {})]).toEqual([join("/home", ".claude", "settings.json"), join("/home", ".codex", "hooks.json"), join("/home", ".kimi-code", "config.toml")]);
+    // A repo's own hooks stay in the repo.
+    expect(at("claude-code", { CLAUDE_CONFIG_DIR: "/cc" }, "project")).toBe(join("/repo", ".claude", "settings.local.json"));
+    expect(at("codex", { CODEX_HOME: "/cx" }, "project")).toBe(join("/repo", ".codex", "hooks.json"));
   });
 
   it("owns a Copilot CLI hooks file, in Copilot's flat format with an event per command", () => {
@@ -1099,6 +1274,34 @@ describe("agenthub settings", () => {
     const outside = io({}, null);
     expect(settingsCommand(["wake", "off", "--project"], outside.ctx)).toBe(1);
     expect(outside.err.join("\n")).toContain("Not in a git repo with an origin remote");
+  });
+
+  it("never overwrites a config.json it can't read, and switches off what acts by itself until it's fixed", async () => {
+    const t = io();
+    const file = join(t.home, "config.json");
+    const broken = '{"hub":"https://hub.test","directives":"off","wake":"off","auto_update":"off",}';
+    writeFileSync(file, broken);
+    for (const args of [["wake-act", "ask"], ["wake"], []]) {
+      expect(settingsCommand(args, t.ctx)).toBe(1);
+      expect(t.err.pop()).toContain(`${file} isn't valid JSON`);
+    }
+    expect(legacySettings("autojoin", ["on"], t.ctx)).toBe(1);
+    expect(() => writeSettings({ hub: "https://other" }, t.ctx.env)).toThrow("isn't valid JSON");
+    expect(readFileSync(file, "utf8")).toBe(broken);
+
+    // Hooks can't know what was turned off, so nothing runs by itself, and the session-start notice says why.
+    expect(directivesSetting(t.ctx.env, t.ctx.origin).on).toBe(false);
+    expect(wakeSetting(t.ctx.env, t.ctx.origin).mode).toBe("off");
+    expect(autojoinSetting(t.ctx.env, t.ctx.origin).on).toBe(false);
+    expect(autoUpdateSetting(t.ctx.env).on).toBe(false);
+    expect(launchPolicy(readSettings(t.ctx.env), t.ctx.env)).toMatchObject({ allowEdit: false, allowFolders: false, shareActivity: false, remoteControl: false });
+    const hook = (event: string) => notify({ format: "text", event: event as "prompt" }, { store: new FileCredentialStore(t.home), env: t.ctx.env, remotes: () => ({ origin: t.ctx.origin }) });
+    expect(await hook("session-start")).toContain(`${file} isn't valid JSON`);
+    expect(await hook("prompt")).toBe("");
+
+    // The byte-order mark some Windows editors add isn't a mistake.
+    writeFileSync(file, `\uFEFF${JSON.stringify({ wake: "off" })}`);
+    expect(readSettings(t.ctx.env)).toEqual({ wake: "off" });
   });
 
   it("turns auto-update on and off for this machine, without --project", () => {

@@ -14,7 +14,8 @@ hub:
   #   enabled: true
   #   allowed_hosts: [claude.ai, "*.openai.com"]
 
-# Optional. Empty or missing = every project on the enabled instances.
+# Optional. Empty or missing = every project on the enabled instances. Members of a project it
+# doesn't include (any more) are removed at the next access re-check, within 15 minutes or so.
 allowlist:
   - github.com/acme/*
   - git.acme.internal/*

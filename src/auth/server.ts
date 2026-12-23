@@ -8,9 +8,9 @@ import { authorizeUrl, CodeHostAuthError, type CodeHostAuth } from "./codehost.j
 import { createHmac } from "node:crypto";
 import { normalizeUserCode, randomToken, readSession, safeEqual, sha256, signSession, userCode, verifyPkce, verifySession } from "./crypto.js";
 import { ClientMetadataError, clientIdProblem, isMetadataClientId, type ClientMetadataResolver } from "./cimd.js";
-import { consentPage, deviceEntryPage, messagePage, pickerPage, successPage, type ClientOrigin } from "./pages.js";
+import { consentPage, deviceConsentPage, deviceEntryPage, messagePage, pickerPage, successPage, type ClientOrigin } from "./pages.js";
 import { isLoopbackRedirect, redirectMatches, validRedirect } from "./redirects.js";
-import type { AuthorizeRequest, AuthStore, HubUser, LoginTxn, OAuthClient } from "./store.js";
+import type { AuthorizeRequest, AuthStore, DeviceGrant, HubUser, LoginTxn, OAuthClient } from "./store.js";
 import { botFamily, type BotService } from "./bots.js";
 import { clientIp } from "./client-ip.js";
 import { RateLimiter } from "../messages/rate-limit.js";
@@ -356,7 +356,12 @@ export class AuthServer {
     if (!redirectMatches(client.redirectUris, redirectUri)) return html(res, 400, messagePage("Bad redirect", "The app's redirect address is not registered."));
 
     const state = p.get("state") ?? undefined;
-    const fail = (error: string, description: string) => redirect(res, withParams(redirectUri, { error, error_description: description, state }));
+    // Anyone can register an app, so only a redirect to this machine gets the error: to a website, before anyone signed
+    // in, it would make the hub's address lead wherever that app likes (RFC 9700 §4.11.2).
+    const fail = (error: string, description: string) =>
+      isLoopbackRedirect(redirectUri)
+        ? redirect(res, withParams(redirectUri, { error, error_description: description, state }))
+        : html(res, 400, messagePage("Request refused", `The app asked in a way this hub doesn't accept: ${description} (${error}).`));
     if (p.get("response_type") !== "code") return fail("unsupported_response_type", "response_type must be code");
     const challenge = p.get("code_challenge") ?? "";
     if (p.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) {
@@ -503,12 +508,7 @@ export class AuthServer {
         if (!grant || grant.status !== "pending" || grant.expiresAt <= this.now()) {
           return html(res, 400, messagePage("Code expired", "Run agenthub login again."));
         }
-        await this.d.auth.putDeviceGrant({ ...grant, status: "approved", userId: user.id });
-        if (grant.resource === this.launcherResource) {
-          return html(res, 200, successPage("Machine connected", `agenthub launcher is signed in as ${user.login}. You can close this tab and return to your terminal.`));
-        }
-        const installed = await this.appInstalled(instance, tokens.accessToken);
-        return html(res, 200, successPage("You're signed in", `Signed in as ${user.login}. You can close this tab and return to your terminal.`, instance, installed));
+        return this.askDeviceConsent(res, grant, user, instance, tokens.accessToken);
       }
       case "dashboard":
         return redirect(res, "/dashboard");
@@ -517,6 +517,7 @@ export class AuthServer {
         return html(res, 200, successPage("Account linked", `${instance.displayName} is now linked to ${user.login}.`, instance, installed));
       }
       case "consent":
+      case "device-consent":
         return html(res, 400, messagePage("Sign-in expired", "Start signing in again from your app or terminal."));
     }
   }
@@ -622,16 +623,54 @@ export class AuthServer {
     html(res, 200, consentPage(client?.clientName ?? "An app", user.login, returnsTo.hostname, txn, origin, r.resource === this.orchestratorResource), { formAction: `'self' ${returnsTo.origin}` });
   }
 
+  /**
+   * Before a terminal gets a token: the person must press Allow, with the code in front of them to compare. Whoever
+   * started the sign-in entered the code, and a code host that already trusts the hub signs in without a click, so
+   * without this step opening someone else's sign-in link would hand them the account.
+   */
+  private async askDeviceConsent(res: ServerResponse, grant: DeviceGrant, user: HubUser, instance: ProviderInstance, accessToken: string) {
+    const launcher = grant.resource === this.launcherResource;
+    const appInstalled = launcher ? undefined : await this.appInstalled(instance, accessToken);
+    const txn = randomToken("", 24);
+    await this.d.auth.putLoginTxn({
+      state: txn,
+      instanceId: CONSENT_TXN,
+      purpose: { kind: "device-consent", userCode: grant.userCode, userId: user.id, instanceId: instance.id, ...(appInstalled === undefined ? {} : { appInstalled }) },
+      expiresAt: new Date(this.now().getTime() + TXN_TTL_MS),
+    });
+    const found = await this.findClient(grant.clientId);
+    const client = "error" in found ? undefined : found.client;
+    html(res, 200, deviceConsentPage(client?.clientName ?? "A terminal", user.login, grant.userCode, txn, launcher));
+  }
+
+  private async deviceConsent(res: ServerResponse, p: Extract<LoginTxn["purpose"], { kind: "device-consent" }>, user: HubUser, allow: boolean) {
+    const grant = await this.d.auth.getDeviceGrantByUserCode(p.userCode);
+    // Only a code still waiting takes an answer, so one that arrives at the same moment can't replace another.
+    const answered =
+      grant && grant.expiresAt > this.now() && (await this.d.auth.answerDeviceGrant(grant.deviceCodeHash, allow ? { status: "approved", userId: user.id } : { status: "denied" }));
+    if (!grant || !answered) return html(res, 400, messagePage("Code expired", "Run the command in your terminal again."));
+    if (!allow) return html(res, 200, messagePage("Not allowed", "Nothing was connected. You can close this tab."));
+    if (grant.resource === this.launcherResource) {
+      return html(res, 200, successPage("Machine connected", `agenthub launcher is signed in as ${user.login}. You can close this tab and return to your terminal.`));
+    }
+    html(res, 200, successPage("You're signed in", `Signed in as ${user.login}. You can close this tab and return to your terminal.`, this.d.registry.get(p.instanceId), p.appInstalled));
+  }
+
   private async consent(req: IncomingMessage, res: ServerResponse) {
     const form = (await readBody(req, "form")) as URLSearchParams | undefined;
     const txn = await this.d.auth.takeLoginTxn(form?.get("txn") ?? "");
     const expired = () => html(res, 400, messagePage("Request expired", "Start connecting the app again."));
-    if (!txn || txn.instanceId !== CONSENT_TXN || txn.purpose.kind !== "consent" || txn.expiresAt <= this.now()) return expired();
-    const { request: r, userId } = txn.purpose;
-    if ((await this.activeSession(req))?.id !== userId) {
+    if (!txn || txn.instanceId !== CONSENT_TXN || txn.expiresAt <= this.now()) return expired();
+    const p = txn.purpose;
+    if (p.kind !== "consent" && p.kind !== "device-consent") return expired();
+    const user = await this.activeSession(req);
+    if (!user || user.id !== p.userId) {
       return html(res, 403, messagePage("Not signed in here", "Answer in the same browser you signed in with."));
     }
-    if (form?.get("decision") !== "allow") {
+    const allow = form?.get("decision") === "allow";
+    if (p.kind === "device-consent") return this.deviceConsent(res, p, user, allow);
+    const { request: r, userId } = p;
+    if (!allow) {
       return redirect(res, withParams(r.redirectUri, { error: "access_denied", error_description: "access was not allowed", state: r.state }));
     }
     await this.redirectWithCode(res, r, userId);
@@ -852,10 +891,13 @@ export class AuthServer {
             await this.revokeReused(presented);
             return oauthError(res, 400, "invalid_grant", "refresh token was already used; sign in again");
           }
-        } else {
-          await this.d.auth.putRefreshToken({ ...presented, rotatedAt: now });
         }
-        return json(res, 200, await this.issue(presented.userId, client.clientId, presented.scope, presented.resource, presented.familyId), noStore);
+        const next = this.newTokens(presented.userId, client.clientId, presented.scope, presented.resource, presented.familyId);
+        // Revoked since it was read above: a sign-in the person ended must not come back.
+        if (!(await this.d.auth.renewTokens(presented.tokenHash, now, next.access, next.refresh))) {
+          return oauthError(res, 400, "invalid_grant", "refresh token is invalid");
+        }
+        return json(res, 200, next.answer, noStore);
       }
 
       case "urn:ietf:params:oauth:grant-type:device_code": {
@@ -866,12 +908,13 @@ export class AuthServer {
         if (grant.status === "used") return oauthError(res, 400, "invalid_grant", "device code already used");
         if (grant.status === "pending") {
           const tooSoon = grant.lastPolledAt && now.getTime() - grant.lastPolledAt.getTime() < grant.intervalSec * 1000;
-          await this.d.auth.putDeviceGrant({ ...grant, lastPolledAt: now, ...(tooSoon ? { intervalSec: grant.intervalSec + 5 } : {}) });
+          await this.d.auth.pollDeviceGrant(grant.deviceCodeHash, now, tooSoon ? grant.intervalSec + 5 : grant.intervalSec);
           this.waiting.add(res);
           return oauthError(res, 400, tooSoon ? "slow_down" : "authorization_pending", "waiting for the user to sign in");
         }
-        await this.d.auth.putDeviceGrant({ ...grant, status: "used" });
-        return json(res, 200, await this.issue(grant.userId!, client.clientId, grant.scope, grant.resource, randomToken("fam_", 12)), noStore);
+        const used = await this.d.auth.useDeviceGrant(grant.deviceCodeHash);
+        if (!used) return oauthError(res, 400, "invalid_grant", "device code already used");
+        return json(res, 200, await this.issue(used.userId!, client.clientId, grant.scope, grant.resource, randomToken("fam_", 12)), noStore);
       }
 
       case TOKEN_EXCHANGE_GRANT:
@@ -945,8 +988,12 @@ export class AuthServer {
       const decoded = Buffer.from(basic, "base64").toString("utf8");
       const i = decoded.indexOf(":");
       if (i > 0) {
-        id = decodeURIComponent(decoded.slice(0, i));
-        secret = decodeURIComponent(decoded.slice(i + 1));
+        try {
+          id = decodeURIComponent(decoded.slice(0, i));
+          secret = decodeURIComponent(decoded.slice(i + 1));
+        } catch {
+          return oauthError(res, 401, "invalid_client", "the client ID and secret in the Authorization header must be URL-encoded");
+        }
       }
     }
     const resource = form.get("resource");
@@ -982,29 +1029,23 @@ export class AuthServer {
   }
 
   private async issue(userId: string, clientId: string, scope: string, resource: string, familyId: string) {
+    const t = this.newTokens(userId, clientId, scope, resource, familyId);
+    await this.d.auth.putAccessToken(t.access);
+    await this.d.auth.putRefreshToken(t.refresh);
+    return t.answer;
+  }
+
+  /** An access and a refresh token, not stored yet, and the token endpoint's answer that carries them. */
+  private newTokens(userId: string, clientId: string, scope: string, resource: string, familyId: string) {
     const now = this.now().getTime();
     const access = randomToken("aha_", 32);
     const refresh = randomToken("ahr_", 32);
-    await this.d.auth.putAccessToken({
-      tokenHash: sha256(access),
-      userId,
-      clientId,
-      scope,
-      resource,
-      familyId,
-      expiresAt: new Date(now + ACCESS_TTL_S * 1000),
-    });
-    await this.d.auth.putRefreshToken({
-      tokenHash: sha256(refresh),
-      userId,
-      clientId,
-      scope,
-      resource,
-      familyId,
-      expiresAt: new Date(now + REFRESH_TTL_S * 1000),
-      revoked: false,
-    });
-    return { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_S, refresh_token: refresh, scope };
+    const both = { userId, clientId, scope, resource, familyId };
+    return {
+      access: { ...both, tokenHash: sha256(access), expiresAt: new Date(now + ACCESS_TTL_S * 1000) },
+      refresh: { ...both, tokenHash: sha256(refresh), expiresAt: new Date(now + REFRESH_TTL_S * 1000), revoked: false },
+      answer: { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_S, refresh_token: refresh, scope },
+    };
   }
 
   // ------------------------------------------------------------ helpers

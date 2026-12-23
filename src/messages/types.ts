@@ -19,7 +19,7 @@ export type Priority = "high" | "low";
 
 export interface Message {
   id: string;
-  /** Monotonic per hub; drives "new since last check". */
+  /** Monotonic per hub; drives "new since last check". A message offered to others again takes a new one. */
   seq: number;
   projectKey: string;
   fromAgentId: string;
@@ -58,6 +58,8 @@ export interface MessagePatch {
   declinedBy?: string[];
   result?: string;
   closedAt?: Date;
+  /** Offered to others again: gives it a new `seq`, so it's new to them, and signals the project. */
+  reoffer?: boolean;
 }
 
 /** The update applies only if the message still matches; this is what makes claims atomic. */
@@ -66,6 +68,8 @@ export interface MessageCondition {
   claimedBy?: string;
   /** Only match a claim whose lease ran out before this time. */
   claimExpiredBefore?: Date;
+  /** Only match while this many agents have declined it, so two declines at once don't lose one. */
+  declines?: number;
 }
 
 /** Coarse inbox query; the service applies the card-dependent rules on top. */
@@ -75,6 +79,8 @@ export interface InboxQuery {
   caps: string[];
   /** Only messages after this seq (default: from the start). */
   afterSeq?: number;
+  /** Only broadcasts after this seq (default: all), so the ones an agent has seen don't use up `limit`. */
+  broadcastsAfterSeq?: number;
   /** At most this many, oldest first (default 500). */
   limit?: number;
 }
