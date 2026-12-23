@@ -4,7 +4,7 @@ Agent Hub offers its news as [MCP events](https://modelcontextprotocol.io/seps/3
 
 | Client | Events | What to do |
 | --- | --- | --- |
-| [Claude Code](harnesses/Claude-Code.md#mcp-events) | Public beta, off until you turn it on | Start it with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1` |
+| [Claude Code](harnesses/Claude-Code.md#mcp-events) | Public beta on Pro, Max and Ultra plans, off until you turn it on | Start it with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1` |
 | [OpenCode 2](harnesses/OpenCode.md#mcp-events) | On | Nothing |
 | ChatGPT | By webhook only, which the hub doesn't offer | Use the `await_events` tool (see [Orchestrator](Orchestrator.md)) |
 
