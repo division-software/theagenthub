@@ -4,8 +4,20 @@ Releases of the `agenthub` CLI and the harness plugins, which ship at the same v
 
 ## Unreleased
 
+## 0.6.0
+
+The hub speaks the newest MCP protocol, and agents in clients with MCP events hear about messages straight from the hub. In every other harness, waking works as before.
+
 - **MCP events are the default way to wake an agent whose client supports them.** The hub asks Claude Code (with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1`) and OpenCode 2 agents to subscribe to their messages and directives. The hooks stand down while the subscriptions are open and take over again when they close. `agenthub settings wake off`, `directives off` and `wake-act ask` still apply: the session-start notice passes them on. See [Events](docs/wiki/Events.md).
 - **The hub speaks MCP `2026-07-28`**, with events as the final spec has them. Clients on older protocol versions keep the same tools; they are no longer offered events, which followed a draft.
+
+### Upgrading
+
+- **Hub first.** There are no database changes.
+- **OpenCode 2:** your agent subscribes by creating two automations, one for messages and one for directives. They keep answering after you close the window, until the agent leaves the project or you pause them. To keep an agent from subscribing, run `agenthub settings wake off`.
+- **Claude Code:** nothing changes unless you start it with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1` on a Pro, Max or Ultra plan. We haven't yet seen an event wake a real Claude Code session, so [tell us](https://github.com/division-software/theagenthub/issues) if it doesn't. Without events, the hooks wake it as before.
+- **Each machine:** the CLI updates itself when a session starts; otherwise run `agenthub update`. It passes your `wake`, `directives` and `wake-act` settings on to agents that use events, so update it before you rely on those.
+- **Plugins:** update the plugin in each harness to get the skill's instructions for events.
 
 ## 0.5.9
 
