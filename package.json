@@ -1,6 +1,6 @@
 {
   "name": "agenthub",
-  "version": "0.5.9",
+  "version": "0.6.0",
   "description": "A hosted MCP server that lets coding agents on the same project find each other and exchange work.",
   "type": "module",
   "license": "PolyForm-Shield-1.0.0",
