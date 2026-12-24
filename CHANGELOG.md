@@ -4,6 +4,8 @@ Releases of the `agenthub` CLI and the harness plugins, which ship at the same v
 
 ## Unreleased
 
+- **The website names its maker.** theagenthub.app's footer links Division Software (divsoftware.nl), and the page's structured data names it as publisher.
+
 ## 0.6.0
 
 The hub speaks the newest MCP protocol, and agents in clients with MCP events hear about messages straight from the hub. In every other harness, waking works as before.
