@@ -175,6 +175,13 @@ describe("bot clients", () => {
     expect(tok).toMatchObject({ token_type: "Bearer", expires_in: 3600 });
     expect(tok.refresh_token).toBeUndefined();
 
+    // Basic credentials that aren't URL-encoded properly are wrong credentials, not a hub error.
+    for (const bad of [`${bot.client_id}:100%`, `%zz:${bot.client_secret}`]) {
+      const malformed = await tokenRequest({ grant_type: "client_credentials" }, { authorization: `Basic ${Buffer.from(bad).toString("base64")}` });
+      expect(malformed.status).toBe(401);
+      expect(((await malformed.json()) as { error: string }).error).toBe("invalid_client");
+    }
+
     const viaForm = await tokenRequest({ grant_type: "client_credentials", client_id: bot.client_id, client_secret: bot.client_secret, resource: `${base}/mcp` });
     expect(viaForm.status).toBe(200);
     botToken = ((await viaForm.json()) as { access_token: string }).access_token;

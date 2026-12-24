@@ -38,7 +38,9 @@ export interface LoginTxn {
      * Signed in, waiting for the person to allow an orchestrator on the consent page. Its `instanceId` is
      * `CONSENT_TXN`, which no code host can have, so it can't be used as a sign-in round trip.
      */
-    | { kind: "consent"; request: AuthorizeRequest; userId: string };
+    | { kind: "consent"; request: AuthorizeRequest; userId: string }
+    /** The same, for a terminal's device sign-in: the terminal gets nothing until the person presses Allow. */
+    | { kind: "device-consent"; userCode: string; userId: string; instanceId: string; appInstalled?: boolean };
   expiresAt: Date;
 }
 
@@ -155,6 +157,11 @@ export interface AuthStore {
 
   putRefreshToken(t: RefreshToken): Promise<void>;
   getRefreshToken(tokenHash: string): Promise<RefreshToken | undefined>;
+  /**
+   * Trades a refresh token for new tokens of its family, in one step: marks it rotated (keeping an earlier time) and
+   * stores the new ones. False, storing nothing, when it's unknown or was revoked, however recently.
+   */
+  renewTokens(tokenHash: string, at: Date, access: AccessToken, refresh: RefreshToken): Promise<boolean>;
   /** Revokes every access and refresh token of a family (reuse detection, logout). */
   revokeFamily(familyId: string): Promise<void>;
   /**
@@ -166,7 +173,14 @@ export interface AuthStore {
   blockLauncherExchange(cliFamilyId: string, at: Date): Promise<void>;
   launcherExchangeBlocked(cliFamilyId: string): Promise<boolean>;
 
+  /** Stores a new grant. What happens to it after that goes through the three methods below, so no step undoes another. */
   putDeviceGrant(g: DeviceGrant): Promise<void>;
+  /** The person's answer to a grant that still waits for one. False when it was answered already, or is unknown. */
+  answerDeviceGrant(deviceCodeHash: string, answer: { status: "approved"; userId: string } | { status: "denied" }): Promise<boolean>;
+  /** Notes that the terminal asked; does nothing once the grant was answered. */
+  pollDeviceGrant(deviceCodeHash: string, at: Date, intervalSec: number): Promise<void>;
+  /** Single use: marks an approved grant used and returns it. Undefined when it isn't approved or was used already. */
+  useDeviceGrant(deviceCodeHash: string): Promise<DeviceGrant | undefined>;
   getDeviceGrantByCode(deviceCodeHash: string): Promise<DeviceGrant | undefined>;
   getDeviceGrantByUserCode(userCode: string): Promise<DeviceGrant | undefined>;
 
@@ -256,6 +270,14 @@ export class MemoryAuthStore implements AuthStore {
   async getRefreshToken(tokenHash: string) {
     return this.refresh.get(tokenHash);
   }
+  async renewTokens(tokenHash: string, at: Date, access: AccessToken, refresh: RefreshToken) {
+    const t = this.refresh.get(tokenHash);
+    if (!t || t.revoked) return false;
+    this.refresh.set(tokenHash, { ...t, rotatedAt: t.rotatedAt ?? at });
+    this.access.set(access.tokenHash, access);
+    this.refresh.set(refresh.tokenHash, refresh);
+    return true;
+  }
   async listGrants(userId: string, resource: string, now: Date) {
     const latest = new Map<string, Grant>();
     for (const t of this.refresh.values()) {
@@ -277,6 +299,23 @@ export class MemoryAuthStore implements AuthStore {
   }
   async putDeviceGrant(g: DeviceGrant) {
     this.devices.set(g.deviceCodeHash, g);
+  }
+  async answerDeviceGrant(deviceCodeHash: string, answer: { status: "approved"; userId: string } | { status: "denied" }) {
+    const g = this.devices.get(deviceCodeHash);
+    if (g?.status !== "pending") return false;
+    this.devices.set(deviceCodeHash, { ...g, ...answer });
+    return true;
+  }
+  async pollDeviceGrant(deviceCodeHash: string, at: Date, intervalSec: number) {
+    const g = this.devices.get(deviceCodeHash);
+    if (g?.status === "pending") this.devices.set(deviceCodeHash, { ...g, lastPolledAt: at, intervalSec });
+  }
+  async useDeviceGrant(deviceCodeHash: string) {
+    const g = this.devices.get(deviceCodeHash);
+    if (g?.status !== "approved") return undefined;
+    const used: DeviceGrant = { ...g, status: "used" };
+    this.devices.set(deviceCodeHash, used);
+    return used;
   }
   async getDeviceGrantByCode(deviceCodeHash: string) {
     return this.devices.get(deviceCodeHash);

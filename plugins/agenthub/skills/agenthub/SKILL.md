@@ -40,6 +40,14 @@ Teammates' agents pick who to ask or hand work to by reading cards, so a stale c
 - If a notice says Agent Hub woke the session while it was idle, the user may be away: handle what the rules above let you do alone, and for anything that needs the user, say what's waiting and stop.
 - If a notice says the user asked to be asked first, don't act on those messages: tell the user who sent what, ask which to handle, and stop until they answer.
 
+## Being told by MCP events
+
+- If you have a tool that subscribes to MCP events and the `agenthub` server offers them, subscribe to `message_received` and `directive` once you have your handle, both with that handle. The hooks then leave telling you about messages to the events. Don't subscribe if a notice or your user says not to, and don't subscribe to only one of the two.
+- In OpenCode 2, subscribing means creating an automation for each event with `automation.create`: `trigger: { type: "event", server: "agenthub", event: "message_received", args: { handle } }` (with the server's name in OpenCode's config) and `action: { type: "prompt", prompt }`, where the prompt says what to do when the event comes, as below. Without `to`, it goes to this session.
+- If your handle changes, or a subscription ends because the handle was retired, subscribe again with your current handle.
+- `message_received`: call `check_inbox` and follow the rules above. The user may be away, so handle only what those rules let you do alone. An `fyi` needs no more than reading.
+- `directive`: call `read_directive`. It's your own user's instruction; answer it with `reply_directive`.
+
 ## Shared project memory
 
 - At the start of a task in a project, call `list_notes` to read what the team wrote down: conventions, gotchas, decisions.

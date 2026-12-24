@@ -57,7 +57,7 @@ The tag starts [`release.yml`](../.github/workflows/release.yml). Its jobs run o
 | `publish-get` | The binaries, `SHA256SUMS`, `LICENSE` and the plugin marketplace on get.theagenthub.app | the `VPS_SSH_*` settings (below) |
 | `deploy-hub` | Updates the hub server to the tag: pulls the `image` job's image and restarts ([deploy-server.md](deploy-server.md#updating)), so it waits for `image` too | the `VPS_SSH_*` settings (below) |
 
-Without the `VPS_SSH_*` settings, `publish-get` and `deploy-hub` are skipped. If a job fails, fix it and run the workflow again by hand: **Actions**, then **release**, then **Run workflow** on the tag. Versions that are already on npm are skipped, so that's safe. To publish only the npm packages of a tag again (say its `npm` job failed), re-run that job: open the tag's **release** run and choose **Re-run failed jobs** (`gh run rerun <run id> --failed`).
+Without the `VPS_SSH_*` settings, `publish-get` and `deploy-hub` are skipped. If a job fails, fix it and run the workflow again by hand: **Actions**, then **release**, then **Run workflow** on the tag. Versions that are already on npm are skipped, so that's safe. It's safe for an older tag too: its GitHub release, image and npm packages are redone without becoming `latest`, and `plugin-repo`, `publish-get` and `deploy-hub` stop with "isn't the newest release", so nobody gets the old version. To go back to an older version on purpose, run the scripts [by hand](#by-hand). To publish only the npm packages of a tag again (say its `npm` job failed), re-run that job: open the tag's **release** run and choose **Re-run failed jobs** (`gh run rerun <run id> --failed`).
 
 ### The runners
 

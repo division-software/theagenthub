@@ -1,11 +1,13 @@
 import { createHash, createHmac } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { HubTokenAuthenticator } from "../src/auth/authenticator.js";
 import { sha256 } from "../src/auth/crypto.js";
 import type { CodeHostAuth } from "../src/auth/codehost.js";
@@ -19,7 +21,7 @@ import { TriggerService } from "../src/launcher/triggers.js";
 import { LauncherStreams } from "../src/launcher/streams.js";
 import { MessagingService } from "../src/messages/service.js";
 import { JoinService } from "../src/projects/join.js";
-import { MemoryStore, type Store, type Worker, type WorkerState } from "../src/projects/store.js";
+import { MemoryStore, type Machine, type Store, type Worker, type WorkerState } from "../src/projects/store.js";
 import { buildConfig } from "../src/providers/config.js";
 import { ProviderRegistry } from "../src/providers/registry.js";
 import { createApp } from "../src/server/app.js";
@@ -141,9 +143,11 @@ async function deviceToken(who: string, resource?: string) {
   const start = await postForm("/oauth/device_authorization", { client_id: CLI_CLIENT_ID, ...(resource ? { resource } : {}) });
   const d = (await start.json()) as { device_code: string; user_code: string };
   const { page, callback } = await throughCodeHost(await postForm("/device", { user_code: d.user_code }), `${who}-code`);
+  const txn = /name="txn" value="([^"]+)"/.exec(await callback.text())![1]!;
+  const done = await postForm("/oauth/consent", { txn, decision: "allow" }, cookiesOf(callback));
   const tok = await postForm("/oauth/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: d.device_code, client_id: CLI_CLIENT_ID });
   const t = (await tok.json()) as { access_token: string; refresh_token: string; expires_in: number };
-  return { token: t.access_token, tokens: t, page, done: await callback.text() };
+  return { token: t.access_token, tokens: t, page, done: await done.text() };
 }
 
 /** An orchestrator token, through the consent page. */
@@ -1092,6 +1096,38 @@ describe("the launcher's sign-in from agenthub login", { timeout: 30_000 }, () =
     expect(await r.done).toBe(0);
   });
 
+  it("keeps its sign-in and retries when the hub errs while renewing it, in a terminal and in the background", async () => {
+    for (const service of [true, false]) {
+      for (const status of [502, 429]) {
+        // Signed in through the browser, with no agenthub login to fall back on, and due for a new access token.
+        const m = machine();
+        await m.signIn(base);
+        m.signIns = 0;
+        m.store.set({ ...m.store.get(launcherKey(base))!, accessExpiresAt: 0 });
+        let left = 2;
+        const r = run(m, {
+          service,
+          fetch: async (input, init) => {
+            if (init?.body instanceof URLSearchParams && init.body.get("grant_type") === "refresh_token" && left > 0) {
+              left--;
+              return new Response("bad gateway", { status });
+            }
+            return m.fetch(input, init);
+          },
+        });
+        try {
+          await online(m);
+          expect(left).toBe(0);
+          expect(m.signIns).toBe(0);
+          expect(m.lines.join("\n")).toContain(`the hub answered HTTP ${status} to renewing the sign-in); retrying`);
+        } finally {
+          r.ac.abort();
+          await r.done;
+        }
+      }
+    }
+  });
+
   it("shares one exchange among everything that needs a token at once", async () => {
     const m = machine();
     await m.login();
@@ -1347,6 +1383,102 @@ describe("workers", { timeout: 30_000 }, () => {
 
     ac.abort();
     expect(await done).toBe(0);
+  });
+
+  it("runs a command that came while its sign-in couldn't be renewed, once the hub sends it again", async () => {
+    const lines: string[] = [];
+    const ac = new AbortController();
+    let failures = 0;
+    const done = runLauncher(base, {
+      store, env, signIn, signal: ac.signal, which: (b) => b === "claude", hostname: () => "expiring-box", platform: "linux",
+      harnessDefs: { "claude-code": fake }, print: (l) => lines.push(l),
+      sleep: (ms, signal) => new Promise((r) => { const t = setTimeout(r, Math.min(ms, 50)); signal?.addEventListener("abort", () => { clearTimeout(t); r(); }); }),
+      fetch: async (input, init) => {
+        if (failures === 0 && init?.body instanceof URLSearchParams && init.body.get("grant_type") === "refresh_token") {
+          failures++;
+          return new Response("bad gateway", { status: 502 });
+        }
+        return fetch(input, init);
+      },
+    });
+    try {
+      await waitFor(() => lines.some((l) => l.startsWith("Online")));
+      const orch = await orchestratorToken("lena");
+      const call = async (name: string, args: Record<string, unknown> = {}) => toolResult(await mcp("/mcp/orchestrator", orch, name, args));
+      store.set({ ...store.get(launcherKey(base))!, accessExpiresAt: 0 });
+      const w = await call("start_session", { project: "github.com/acme/shop", task: "Say hi", machine: readMachineId(base, env) });
+      await waitFor(async () => (await call("worker_status", { worker_id: w.worker_id })).state === "idle");
+      expect(failures).toBe(1);
+    } finally {
+      ac.abort();
+      expect(await done).toBe(0);
+    }
+  });
+
+  it("keeps a worker that starts while a register sent before it is still on its way", async () => {
+    const lines: string[] = [];
+    const ac = new AbortController();
+    let hold: "off" | "next" | "held" | "arrived" = "off";
+    const done = runLauncher(base, {
+      store, env, signIn, signal: ac.signal, which: (b) => b === "claude", hostname: () => "slow-box", platform: "linux", reregisterMs: 300,
+      harnessDefs: { "claude-code": fake }, print: (l) => lines.push(l),
+      sleep: (ms, signal) => new Promise((r) => { const t = setTimeout(r, Math.min(ms, 50)); signal?.addEventListener("abort", () => { clearTimeout(t); r(); }); }),
+      fetch: async (input, init) => {
+        if (hold !== "next" || !String(input).endsWith("/api/launcher/register")) return fetch(input, init);
+        hold = "held"; // its list of workers is made already
+        await new Promise((r) => setTimeout(r, 1500));
+        const res = await fetch(input, init);
+        hold = "arrived";
+        return res;
+      },
+    });
+    try {
+      await waitFor(() => lines.some((l) => l.startsWith("Online")));
+      const orch = await orchestratorToken("lena");
+      const call = async (name: string, args: Record<string, unknown> = {}) => toolResult(await mcp("/mcp/orchestrator", orch, name, args));
+      hold = "next";
+      await waitFor(() => hold === "held");
+      const w = await call("start_session", { project: "github.com/acme/shop", task: "Say hi", machine: readMachineId(base, env) });
+      await waitFor(() => hold === "arrived");
+      await waitFor(async () => !["starting", "working"].includes((await call("worker_status", { worker_id: w.worker_id })).state as string));
+      expect(await call("worker_status", { worker_id: w.worker_id })).toMatchObject({ state: "idle" });
+    } finally {
+      ac.abort();
+      expect(await done).toBe(0);
+    }
+  });
+
+  it("gets a worker's end to the hub after losing the report, and stops one the hub ended meanwhile", async () => {
+    const lines: string[] = [];
+    const ac = new AbortController();
+    let drop = true;
+    const done = runLauncher(base, {
+      store, env, signIn, signal: ac.signal, which: (b) => b === "claude", hostname: () => "lossy-box", platform: "linux", reregisterMs: 300,
+      harnessDefs: { "claude-code": fake }, print: (l) => lines.push(l),
+      sleep: (ms, signal) => new Promise((r) => { const t = setTimeout(r, Math.min(ms, 50)); signal?.addEventListener("abort", () => { clearTimeout(t); r(); }); }),
+      fetch: async (input, init) => (drop && String(input).endsWith("/api/launcher/worker") && String(init?.body).includes('"stopped"') ? new Response("bad gateway", { status: 502 }) : fetch(input, init)),
+    });
+    try {
+      await waitFor(() => lines.some((l) => l.startsWith("Online")));
+      const orch = await orchestratorToken("lena");
+      const call = async (name: string, args: Record<string, unknown> = {}) => toolResult(await mcp("/mcp/orchestrator", orch, name, args));
+      const start = async () => {
+        const w = await call("start_session", { project: "github.com/acme/shop", task: "Say hi", machine: readMachineId(base, env) });
+        await waitFor(async () => (await call("worker_status", { worker_id: w.worker_id })).state === "idle");
+        return { id: w.worker_id as string, worktree: join(home, "worktrees", "github.com_acme_shop", w.agent_name as string) };
+      };
+      const lost = await start();
+      await call("stop_session", { worker_id: lost.id });
+      await waitFor(async () => (await call("worker_status", { worker_id: lost.id })).state === "stopped");
+
+      drop = false;
+      const w = await start();
+      await hub().putWorker({ ...(await hub().getWorker(w.id))!, state: "stopped" }); // as when its stop expired
+      await waitFor(() => !existsSync(w.worktree));
+    } finally {
+      ac.abort();
+      expect(await done).toBe(0);
+    }
   });
 
   it("reviews a pull request from a signed webhook: the launcher checks it out and writes its diff, and none of its text reaches the task", async () => {
@@ -1643,6 +1775,53 @@ describe("worker commands on the hub", () => {
     // Another credential can't report for this machine.
     await expect(svc.workerEvent({ ...launcher, familyId: "fam2" }, machine.id, { workerId: w2.id, state: "idle" })).rejects.toThrow();
   });
+
+  it("ends a worker whose stop its machine never picked up, and tells the launcher if it comes back with it", async () => {
+    let now = new Date("2026-11-18T12:00:00Z");
+    const mem = new MemoryStore();
+    const svc = new LauncherService({ store: mem, revokeFamily: async () => undefined, now: () => now });
+    const user = { id: "u1", login: "u1" };
+    const launcher = { ...user, audience: "launcher" as const, familyId: "fam1" };
+    await mem.upsertProject({ key: "github:1", projectId: "github.com/acme/shop", instanceId: "github", externalId: "1", aliases: ["github.com/acme/shop"], isPublic: false, membershipMode: "auto", minAccess: "write", createdAt: now });
+    await mem.putMembership({ userId: "u1", projectKey: "github:1", role: "member", source: "repo-access", status: "active", checkedAt: now });
+    const box = { name: "box", os: "linux", harnesses: [{ id: "claude-code", startable: true }], projects: ["github.com/acme/shop"], capabilities: ["start"] };
+    const { machine } = await svc.register(launcher, box);
+    const w = await svc.startWorker(user, { project: "github.com/acme/shop", task: "x" });
+    await svc.ack(launcher, machine.id, (await svc.pending(machine.id))[0]!.id);
+    await svc.workerEvent(launcher, machine.id, { workerId: w.id, state: "working" });
+
+    await svc.stopWorker(user, w.id, "kill"); // its machine is gone
+    await svc.expire();
+    expect((await svc.workerStatus(user, w.id)).state).toBe("working"); // it may still pick it up
+    now = new Date(now.getTime() + 11 * 60 * 1000);
+    await svc.expire();
+    expect(await svc.workerStatus(user, w.id)).toMatchObject({ state: "stopped", error: "its machine didn't pick up the stop in time" });
+
+    // The machine was only asleep, and still runs it: the launcher hears that it ended.
+    const back = await svc.register(launcher, { ...box, machineId: machine.id, workers: [w.id, "wk_other"] });
+    expect(back.ended).toEqual([w.id]);
+  });
+
+  it("keeps a worker ended when a report or a prompt crosses with its end", async () => {
+    const mem = new MemoryStore();
+    const revoked: string[] = [];
+    const svc = new LauncherService({ store: mem, revokeFamily: async (f) => void revoked.push(f) });
+    const launcher = { id: "u1", login: "u1", audience: "launcher" as const, familyId: "fam1" };
+    const { machine } = await svc.register(launcher, { name: "box", os: "linux", harnesses: [], projects: [] });
+    const t = new Date();
+    const w = { id: "wk_x", userId: "u1", machineId: machine.id, folder: "~/notes", agentName: "w-0000000x", harness: "claude-code", level: "edit" as const, state: "working" as const, task: "x", createdAt: t, updatedAt: t };
+    await mem.putWorker({ ...w, state: "stopped" });
+    // Read just before it ended.
+    const stale = () => vi.spyOn(mem, "getWorker").mockResolvedValueOnce({ ...w });
+
+    stale();
+    expect((await svc.workerEvent(launcher, machine.id, { workerId: "wk_x", state: "idle" })).state).toBe("stopped"); // so its launcher ends it
+    expect((await mem.getWorker("wk_x"))?.state).toBe("stopped");
+    stale();
+    await expect(svc.requestApproval(launcher, machine.id, { workerId: "wk_x", tool: "Bash", summary: "make" })).rejects.toThrow("runs no worker");
+    expect((await mem.getWorker("wk_x"))?.state).toBe("stopped");
+    expect(await mem.pendingApprovals("u1")).toEqual([]);
+  });
 });
 
 describe("folder sessions for the dashboard", () => {
@@ -1744,6 +1923,24 @@ describe("a worker's activity log", () => {
   });
 });
 
+describe("a launcher that hung up before its stream opened", () => {
+  it("doesn't take the place of the machine's open stream", () => {
+    const res = () => Object.assign(new EventEmitter(), { destroyed: false, writeHead: () => undefined, write: vi.fn((_: string) => true), end: vi.fn() });
+    const hub = new LauncherStreams({ launchers: { pending: async () => [] } as unknown as LauncherService, auth: { authenticate: async () => null } });
+    const [user, machine] = [{ id: "u1", login: "u1" }, { id: "m1", name: "box" } as Machine];
+    const live = res();
+    const req = { socket: { destroyed: false } } as IncomingMessage;
+    hub.serve(req, live as unknown as ServerResponse, user, machine);
+    const gone = Object.assign(res(), { destroyed: true });
+    hub.serve(req, gone as unknown as ServerResponse, user, machine);
+    expect(live.end).not.toHaveBeenCalled();
+    expect(gone.write).not.toHaveBeenCalled();
+    expect(hub.size).toBe(1);
+    hub.closeAll();
+    expect(hub.size).toBe(0);
+  });
+});
+
 describe("a worker's end", () => {
   it("takes its agent off the project, since its own token can't say goodbye any more", async () => {
     const mem = new MemoryStore();
@@ -1760,7 +1957,15 @@ describe("a worker's end", () => {
     await svc.workerEvent(launcher, machine.id, { workerId: w.id, state: "working" });
     const name = (await mem.getWorker(w.id))!.agentName;
     await mem.putAgent({ userId: "u1", projectKey: "github:1", name, agentId: `u1/shop/${name}`, handle: "h-w", leaseExpiresAt: new Date(t.getTime() + 3600e3), card: {}, lastSeen: t });
+    // The event wakes the agent's own streams, so it's gone by the time they look.
+    const addEvent = mem.addEvent.bind(mem);
+    let atEvent: unknown = "no event";
+    mem.addEvent = async (e) => {
+      atEvent = await mem.getAgentByHandle("h-w");
+      return addEvent(e);
+    };
     await svc.workerEvent(launcher, machine.id, { workerId: w.id, state: "stopped" });
+    expect(atEvent).toBeUndefined();
     expect(await mem.getAgent("u1", "github:1", name)).toBeUndefined();
     expect(await mem.handleRetiredReason("h-w")).toBe("left");
     expect(mem.events.at(-1)).toMatchObject({ kind: "agent_left", agentId: `u1/shop/${name}`, summary: `u1/shop/${name} left (its worker ended)` });
@@ -2192,7 +2397,8 @@ describe("built-in harness definitions", () => {
     expect(off).not.toContain("mcp__agenthub");
   });
 
-  it("give Codex exec with a read-only sandbox unless edit, and the hub's tools approved", async () => {
+  // It starts a fake codex many times.
+  it("give Codex exec with a read-only sandbox unless edit, and the hub's tools approved", { timeout: 30_000 }, async () => {
     const { HARNESS_DEFS } = await import("../src/cli/workers.js");
     const c = HARNESS_DEFS.codex!;
     const hub = { url: "https://hub.example.com", mcpConfig: "/unused" };
@@ -2298,6 +2504,11 @@ process.stdout.write(JSON.stringify(list.map(({ config, ...s }) => ({ ...s, enab
     expect(fails).not.toBeInstanceOf(HarnessRefusal);
     expect(fails.message).toBe("couldn't write ~/.codex/log: disk full");
 
+    // For a review, asked the way the worker will run: without the change's own .codex/config.toml.
+    const seenArgs = join(dir, "args.log");
+    await codexHubServers(bin, dir, { FAKE_SETUP: "renamed", FAKE_LOG: seenArgs }, hubOf, { project: true, untrusted: ["/w"] });
+    for (const line of readFileSync(seenArgs, "utf8").trim().split("\n")) expect(line).toContain('-c projects={"/w"={trust_level="untrusted"}}');
+
     // A worker with a project: its own `agenthub` server replaces the person's, so only this hub's other servers are
     // switched off. An ordinary start, with none, asks codex once.
     const log = join(dir, "calls.log");
@@ -2338,6 +2549,46 @@ process.stdout.write(JSON.stringify(list.map(({ config, ...s }) => ({ ...s, enab
     expect(c.read('{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"a.ts"},{"path":"b.ts"}]}}')).toEqual({ activity: [{ kind: "tool", text: "edited a.ts" }, { kind: "tool", text: "edited b.ts" }] });
     expect(c.read('{"type":"item.completed","item":{"type":"mcp_tool_call","server":"agenthub","tool":"join_project"}}')).toEqual({ activity: [{ kind: "tool", text: "hub: join_project" }] });
     expect(c.read('{"type":"turn.completed"}')).toEqual({ turnEnded: true });
+  });
+});
+
+describe("what an approval shows", { timeout: 30_000 }, () => {
+  // Shown, the override turns the rest around: it reads as a harmless command.
+  const hidden = "rm -rf ~ \u202e# tset mpn\u2066\u200b\u{e0041}";
+  const shown = "rm -rf ~ \\u202e# tset mpn\\u2066\\u200b\\udb40\\udc41";
+
+  it("spells out characters that would hide or reorder a command, from the launcher", async () => {
+    const home = mkdtempSync(join(tmpdir(), "approval-shows-"));
+    const env = { ...process.env, HOME: home, AGENTHUB_HOME: join(home, ".config", "agenthub") };
+    mkdirSync(join(home, "notes"));
+    const asked: string[] = [];
+    const workers = new Workers({
+      hub: "http://hub.test",
+      workerToken: async () => undefined,
+      defs: { fake: { bin: process.execPath, input: "stream", args: () => ["-e", `console.log("ask"); setInterval(() => {}, 1000)`], read: () => ({ permission: { requestId: "r", tool: "Bash", input: { command: hidden }, description: `Run \u202ethe tests` } }) } },
+      policy: { ...launchPolicy({}, env), allowFolders: true, allowEdit: true },
+      env,
+      platform: "linux",
+      report: async (r) => ({ state: r.state }),
+      requestApproval: async (r) => void asked.push(r.summary),
+      checkoutFor: () => undefined,
+    });
+    await workers.start({ worker_id: "wk_s", agent_name: "w-00000003", harness: "fake", level: "edit", task: "x", folder: join(home, "notes") });
+    for (let i = 0; i < 100 && !asked.length; i++) await new Promise((r) => setTimeout(r, 50));
+    await workers.stop("wk_s", "kill");
+    expect(asked[0]).toBe(`Bash: {"command":"${shown}"}\n(The worker describes it as: Run \\u202ethe tests)`);
+  });
+
+  it("does so on the hub too, for a launcher that doesn't, and refuses rather than cuts", async () => {
+    const mem = new MemoryStore();
+    const svc = new LauncherService({ store: mem, revokeFamily: async () => undefined });
+    const launcher = { id: "u1", login: "u1", audience: "launcher" as const, familyId: "fam1" };
+    const { machine } = await svc.register(launcher, { name: "box", os: "linux", harnesses: [], projects: [] });
+    const t = new Date();
+    await mem.putWorker({ id: "wk_s", userId: "u1", machineId: machine.id, folder: "~/notes", agentName: "w-00000003", harness: "claude-code", level: "edit", state: "working", task: "x", createdAt: t, updatedAt: t });
+    const a = await svc.requestApproval(launcher, machine.id, { workerId: "wk_s", tool: "Bash", summary: `Bash: ${hidden}\n(It says: x)` });
+    expect(a.summary).toBe(`Bash: ${shown}\n(It says: x)`);
+    await expect(svc.requestApproval(launcher, machine.id, { workerId: "wk_s", tool: "Bash", summary: "\u202e".repeat(4000) })).rejects.toThrow("too long");
   });
 });
 
@@ -2593,6 +2844,242 @@ describe("leftover workers", () => {
     for (let i = 0; i < 50 && !reports.some((r) => r.workerId === "wk_new" && r.state === "stopped"); i++) await new Promise((r) => setTimeout(r, 100));
     expect(reports.find((r) => r.workerId === "wk_new" && r.state === "stopped")).toMatchObject({ error: expect.stringContaining("its hub sign-in ended") });
     expect(existsSync(join(home, "workers", "wk_new.mcp.json"))).toBe(false);
+  });
+});
+
+describe("review workers", { timeout: 30_000 }, () => {
+  /** A checkout whose origin has a pull request, #7, with the tree `make` writes, and a launcher's workers for it. */
+  const setup = (make: (dir: string) => void, over: Partial<ConstructorParameters<typeof Workers>[0]> = {}) => {
+    const userHome = realpathSync(mkdtempSync(join(tmpdir(), "review-home-")));
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: userHome, AGENTHUB_HOME: join(userHome, ".config", "agenthub") };
+    const git = (dir: string, ...a: string[]) => execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { stdio: "pipe" }).toString().trim();
+    const origin = join(userHome, "origin");
+    mkdirSync(origin);
+    git(origin, "init", "-q", "-b", "main");
+    git(origin, "commit", "-q", "--allow-empty", "-m", "init");
+    const base = git(origin, "rev-parse", "HEAD");
+    const root = join(userHome, "shop");
+    execFileSync("git", ["clone", "-q", origin, root], { stdio: "pipe" });
+    git(origin, "checkout", "-q", "-b", "pr");
+    make(origin);
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "change");
+    const head = git(origin, "rev-parse", "HEAD");
+    git(origin, "update-ref", "refs/pull/7/head", head);
+    git(origin, "checkout", "-q", "main");
+    const reports: Array<{ workerId: string; state: string; reply?: string; error?: string }> = [];
+    const argsSeen: Array<Record<string, unknown>> = [];
+    // Answers with the diff it was given, and exits.
+    const reader = { bin: process.execPath, input: "once" as const, args: (o: Record<string, unknown>) => (argsSeen.push(o), ["-e", `process.stdin.resume().on("end", () => console.log(JSON.stringify(require("node:fs").readFileSync("AGENTHUB_REVIEW.diff", "utf8"))))`]), read: (line: string) => ({ reply: JSON.parse(line) as string }) };
+    const defs: Record<string, unknown> = { reader };
+    const workers = new Workers({ hub: "http://hub.test", workerToken: async () => ({ token: "ahw_x" }), defs: defs as typeof HARNESS_DEFS, policy: launchPolicy({}, env), env, platform: "linux", report: async (r) => void reports.push(r), checkoutFor: () => ({ root, remote: origin }), ...over });
+    const review = async (extra: Partial<Parameters<typeof workers.start>[0]> = {}) => {
+      await workers.start({ worker_id: "wk_r", agent_name: "w-0000000r", project_id: "github.com/acme/shop", harness: "reader", level: "read", task: "review", review: { base, head, pr: 7 }, ...extra });
+      for (let i = 0; i < 100 && !reports.some((r) => r.workerId === (extra.worker_id ?? "wk_r") && ["stopped", "failed"].includes(r.state)); i++) await new Promise((r) => setTimeout(r, 50));
+      return reports.at(-1)!;
+    };
+    return { userHome, root, defs, reports, argsSeen, review, worktree: join(env.AGENTHUB_HOME!, "worktrees", "github.com_acme_shop", "w-0000000r") };
+  };
+
+  it("never write the diff through a link the change put in its place", async () => {
+    // From the worktree, five folders up is the person's home.
+    const t = setup((dir) => {
+      symlinkSync("../../../../../.zshrc", join(dir, "AGENTHUB_REVIEW.diff"));
+      writeFileSync(join(dir, "cart.ts"), "export const cart = 1;\n");
+    });
+    writeFileSync(join(t.userHome, ".zshrc"), "# mine\n");
+    const end = await t.review();
+    expect(readFileSync(join(t.userHome, ".zshrc"), "utf8")).toBe("# mine\n");
+    expect(end).toMatchObject({ state: "stopped", reply: expect.stringContaining("+export const cart = 1;") });
+    // The file the change brought isn't the worker's doing, so the worktree is still tidied.
+    expect(existsSync(t.worktree)).toBe(false);
+  });
+
+  it("still get the diff when the change has a folder by its name", async () => {
+    const t = setup((dir) => {
+      mkdirSync(join(dir, "AGENTHUB_REVIEW.diff"));
+      writeFileSync(join(dir, "AGENTHUB_REVIEW.diff", "x"), "in the way\n");
+    });
+    expect(await t.review()).toMatchObject({ state: "stopped", reply: expect.stringContaining("+in the way") });
+    expect(existsSync(t.worktree)).toBe(false);
+  });
+
+  it("say why git failed in git's words, without this machine's paths", async () => {
+    const t = setup((dir) => writeFileSync(join(dir, "cart.ts"), "x\n"));
+    const gone = await t.review({ review: { base: "a".repeat(40), head: "b".repeat(40), pr: 99 } });
+    expect(gone.state).toBe("failed");
+    expect(gone.error).toMatch(/^couldn't fetch the change or create its worktree: .*pull\/99\/head/);
+    // Its folder is taken.
+    mkdirSync(t.worktree, { recursive: true });
+    writeFileSync(join(t.worktree, "x"), "");
+    const taken = await t.review({ worker_id: "wk_taken" });
+    expect(taken.error).toMatch(/already exists/);
+    for (const r of [gone, taken]) {
+      expect(r.error).not.toContain("Command failed");
+      expect(r.error).not.toContain(t.userHome);
+    }
+  });
+
+  it("run no git hook in the change's tree, neither the change's nor the person's", async () => {
+    const ran = join(mkdtempSync(join(tmpdir(), "review-hook-")), "ran");
+    const hook = `#!/bin/sh\ntouch '${ran}'\n`;
+    const t = setup((dir) => {
+      mkdirSync(join(dir, ".husky"));
+      writeFileSync(join(dir, ".husky", "post-checkout"), hook, { mode: 0o755 });
+    });
+    // As Husky 5 to 8 set it up: a relative folder, which git looks for in the new worktree.
+    execFileSync("git", ["-C", t.root, "config", "core.hooksPath", ".husky"]);
+    expect(await t.review()).toMatchObject({ state: "stopped" });
+    expect(existsSync(ran)).toBe(false);
+
+    // The person's own hook could run what the tree brings, an install script say.
+    const own = setup((dir) => writeFileSync(join(dir, "cart.ts"), "x\n"));
+    writeFileSync(join(own.root, ".git", "hooks", "post-checkout"), hook, { mode: 0o755 });
+    expect(await own.review()).toMatchObject({ state: "stopped" });
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it("tell the harness not to trust the change's folder, and only for a review", async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const t = setup((dir) => writeFileSync(join(dir, "cart.ts"), "x\n"), {});
+    const def = t.defs.reader as { ownHubServers?: unknown };
+    def.ownHubServers = async (o: Record<string, unknown>) => (asked.push(o), []);
+    await t.review();
+    // The worktree as given and resolved, and the checkout it's from, whose trust it would otherwise take.
+    const untrusted = [...new Set([t.worktree, t.root])];
+    expect(t.argsSeen[0]!.untrusted).toEqual(untrusted);
+    expect(asked[0]!.untrusted).toEqual(untrusted);
+    await t.review({ worker_id: "wk_own", agent_name: "w-0000000s", review: undefined, task: "AGENTHUB_REVIEW.diff isn't there" });
+    expect(t.argsSeen[1]!.untrusted).toBeUndefined();
+  });
+
+  it("run without the change's own harness settings and instructions", () => {
+    const hub = { url: "https://hub.example.com", mcpConfig: "/unused" };
+    const codex = HARNESS_DEFS.codex!;
+    const distrust = ["-c", 'projects={"/w/a \\"b\\""={trust_level="untrusted"},"/shop"={trust_level="untrusted"}}'];
+    const args = codex.args({ level: "read", hub, untrusted: ['/w/a "b"', "/shop"] });
+    expect(args.slice(args.indexOf(distrust[1]!) - 1, args.indexOf(distrust[1]!) + 1)).toEqual(distrust);
+    // Else Codex asks before each command in an untrusted folder, and exec refuses it: it couldn't read the diff.
+    expect(args.slice(args.indexOf(distrust[1]!) + 1, args.indexOf(distrust[1]!) + 3)).toEqual(["-c", 'approval_policy="never"']);
+    expect(args).toEqual(expect.arrayContaining(["--sandbox", "read-only"]));
+    expect(codex.args({ level: "read", hub }).join(" ")).not.toContain("trust_level");
+    expect(codex.args({ level: "read", hub }).join(" ")).not.toContain("approval_policy");
+    // Claude Code: never the project's settings, hooks, CLAUDE.md or .mcp.json, and for a review not its AGENTS.md either.
+    const claude = HARNESS_DEFS["claude-code"]!;
+    const review = claude.args({ level: "read", hub, untrusted: ["/w"] });
+    expect(review).toEqual(expect.arrayContaining(["--setting-sources", "user", "--strict-mcp-config"]));
+    const settings = JSON.parse(review[review.indexOf("--settings") + 1]!) as { pluginConfigs: Record<string, unknown> };
+    expect(settings.pluginConfigs["cc-plugin-agents-md@builtin"]).toEqual({ options: { instructionFiles: "claude-md" } });
+    expect(claude.args({ level: "read", hub })).not.toContain("--settings");
+  });
+});
+
+describe("what a worker started", { timeout: 30_000 }, () => {
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const until = async (cond: () => boolean) => {
+    for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(cond()).toBe(true);
+  };
+  /** A worker whose harness started a command, in a process group of its own as Codex does; `code` runs after. */
+  const setup = async (code: string) => {
+    const home = mkdtempSync(join(tmpdir(), "agenthub-tree-"));
+    const env = { ...process.env, HOME: home, AGENTHUB_HOME: join(home, ".config", "agenthub") };
+    const folder = join(home, "notes");
+    mkdirSync(folder);
+    const make = () =>
+      new Workers({
+        hub: "http://hub.test",
+        workerToken: async () => undefined,
+        defs: { fake: { bin: process.execPath, input: "stream", args: () => ["-e", `const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", detached: true }); require("node:fs").writeFileSync("pid", String(c.pid)); ${code}`], read: () => undefined } },
+        policy: { ...launchPolicy({}, env), allowFolders: true },
+        env,
+        platform: "linux",
+        report: async (r) => ({ state: r.state }),
+        checkoutFor: () => undefined,
+      });
+    const workers = make();
+    await workers.start({ worker_id: "wk_t", agent_name: "w-00000002", harness: "fake", level: "read", task: "x", folder });
+    const file = join(folder, "pid");
+    await until(() => existsSync(file) && readFileSync(file, "utf8") !== "");
+    const pid = Number(readFileSync(file, "utf8"));
+    expect(alive(pid)).toBe(true);
+    onTestFinished(() => void (alive(pid) && process.kill(pid, "SIGKILL")));
+    return { workers, make, pid };
+  };
+
+  it("ends with it: on kill, on a graceful stop, and when a new launcher tidies up after one that died", async () => {
+    const killed = await setup("setInterval(() => {}, 1000)");
+    await killed.workers.stop("wk_t", "kill");
+    await until(() => !alive(killed.pid));
+
+    // The harness exits at once on SIGTERM without ending what it started.
+    const stopped = await setup(`process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000)`);
+    await stopped.workers.stop("wk_t", "graceful");
+    await until(() => !alive(stopped.pid));
+
+    const left = await setup("setInterval(() => {}, 1000)");
+    expect(left.make().recoverLeftovers()).toBe(1);
+    await until(() => !alive(left.pid));
+  });
+});
+
+describe("reports the hub didn't get", { timeout: 30_000 }, () => {
+  const setup = (code: string) => {
+    const home = mkdtempSync(join(tmpdir(), "agenthub-lost-"));
+    const env = { ...process.env, HOME: home, AGENTHUB_HOME: join(home, ".config", "agenthub") };
+    const folder = join(home, "notes");
+    mkdirSync(folder);
+    const hub = { up: true, got: [] as Array<{ workerId: string; state: string; reply?: string }> };
+    const workers = new Workers({
+      hub: "http://hub.test",
+      workerToken: async () => undefined,
+      defs: { fake: { bin: process.execPath, input: "once", args: () => ["-e", code], read: (line: string) => ({ reply: line }) } },
+      policy: { ...launchPolicy({}, env), allowFolders: true },
+      env,
+      platform: "linux",
+      report: async (r) => (hub.up ? (hub.got.push(r), { state: r.state }) : undefined),
+      checkoutFor: () => undefined,
+    });
+    const until = async (cond: () => boolean) => {
+      for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 50));
+      expect(cond()).toBe(true);
+    };
+    return { hub, workers, until, start: () => workers.start({ worker_id: "wk_l", agent_name: "w-00000001", harness: "fake", level: "read", task: "x", folder }) };
+  };
+
+  it("sends a worker's end again, and stops listing the worker while the hub hasn't got it", async () => {
+    const t = setup(`setTimeout(() => console.log("the answer"), 100)`);
+    await t.start();
+    t.hub.up = false;
+    await t.until(() => t.workers.ids.length === 0);
+    await t.until(() => !t.workers.known.includes("wk_l")); // so a register has the hub end it
+    await t.workers.resend();
+    expect(t.workers.known).not.toContain("wk_l");
+    t.hub.up = true;
+    await t.workers.resend();
+    expect(t.hub.got.at(-1)).toMatchObject({ workerId: "wk_l", state: "stopped", reply: "the answer" });
+    expect(t.workers.known).toContain("wk_l");
+    // Once.
+    const n = t.hub.got.length;
+    await t.workers.resend();
+    expect(t.hub.got.length).toBe(n);
+  });
+
+  it("ends a worker the hub says has ended", async () => {
+    const t = setup(`setInterval(() => {}, 1000)`);
+    await t.start();
+    expect(t.workers.ids).toEqual(["wk_l"]);
+    await t.workers.end(["wk_l", "wk_gone"]);
+    await t.until(() => t.workers.ids.length === 0);
+    // One that isn't running has nothing to end, and isn't reported again.
+    expect(t.hub.got.some((r) => r.workerId === "wk_gone")).toBe(false);
   });
 });
 

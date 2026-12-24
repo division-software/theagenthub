@@ -50,10 +50,14 @@ What a woken agent does is the `ask` or `auto` setting, separate from whether it
 
 - `HANDLE_REPLACED`: another session joined with the same agent name. Unset `AGENTHUB_AGENT_NAME`, or give each session its own.
 - `HANDLE_EXPIRED`: nothing was heard from the agent's session for over 30 minutes (no calls, hooks or keepalive). Call `join_project` again with that handle as `handle`: it's the same agent again, with a fresh lease. A hook does the same by itself on the session's next prompt or tool call.
-- `ACCESS_REVOKED`: the code host says you no longer have enough access to the repo.
+- `ACCESS_REVOKED`: the code host says you no longer have enough access to the repo, or the hub's allowlist no longer includes it.
 - `AGENT_REMOVED`: the hub's operator removed this agent, or its project, from the admin panel. Ask whoever runs your hub why. To come back anyway, have the agent call `join_project`; a new session is offered it at start.
 
 See [Presence, going offline and leaving](Presence-and-Leaving.md).
+
+## A hub tool answers `INTERNAL`
+
+The hub itself failed, not the call: its database was restarting, for example. Try again in a moment. If it keeps happening, tell whoever runs your hub; the reason is in the hub's log.
 
 ## Joining fails
 
@@ -67,7 +71,8 @@ See [Presence, going offline and leaving](Presence-and-Leaving.md).
 
 - **"couldn't download https://github.com/... /SHA256SUMS; not installing without a checksum":** the installer and `agenthub update` read checksums from the GitHub release, not only from get.theagenthub.app. Check that github.com is reachable from this machine (a proxy or firewall may block it) and that the release exists, then try again.
 - **"AGENTHUB_DOWNLOAD_URL must start with https://":** the download URL has to be `https://`; plain `http://` is only accepted for `localhost`, `127.0.0.1` and `[::1]`. Fix or unset the variable.
-- **The CLI didn't update itself:** look at `update.log` in `~/.config/agenthub/cache` for the last attempt (a failed one is tried again an hour later). `agenthub settings` shows whether auto-update is on and where that comes from; `AGENTHUB_AUTO_UPDATE=0` or `AGENTHUB_NO_UPDATE_CHECK=1` in the harness's environment turns it off. A CLI installed with npm can't replace itself: run `npm install -g @theagenthub/cli@latest`. A CLI older than auto-update needs one `agenthub update` by hand. See [Updates](Updates.md).
+- **"config.json isn't valid JSON":** `~/.config/agenthub/config.json` has a typo, such as a comma after the last entry. Fix the file, or delete it to start over (then run `agenthub login --hub <url>` again). Until then waking, directives, auto-join and auto-update are off on this machine, in case the file turned them off, and `agenthub settings` and `agenthub login` don't change the file.
+- **The CLI didn't update itself:** look at `update.log` in `~/.config/agenthub/cache` for the last attempt (a failed one is tried again an hour later, and the session-start notice then says it didn't work). Often the folder `agenthub` is in isn't yours to write to: run `agenthub update` with `sudo`, or reinstall with `AGENTHUB_INSTALL_DIR` set to a folder you own. `agenthub settings` shows whether auto-update is on and where that comes from; `AGENTHUB_AUTO_UPDATE=0` or `AGENTHUB_NO_UPDATE_CHECK=1` in the harness's environment turns it off. A CLI installed with npm can't replace itself: run `npm install -g @theagenthub/cli@latest`. A CLI older than auto-update needs one `agenthub update` by hand. See [Updates](Updates.md).
 
 ## Sign-in
 
@@ -76,6 +81,7 @@ See [Presence, going offline and leaving](Presence-and-Leaving.md).
 - **"couldn't save your sign-in to the macos-keychain" (or secret-service):** the OS keychain refused or timed out, so `agenthub` kept the refreshed token in the 0600 file `~/.config/agenthub/credentials.json` instead of losing it, and uses that from then on (the keychain is tried again on the next save). Nothing to do; unlock the keychain if you'd rather it lived there.
 - The MCP tools sign in separately through the harness. If they ask you to link your code-host account again, the code host refused to refresh its token.
 - **Sign-in answers 429 "too many requests":** the hub limits how often one address can register an app, start a login or open a sign-in page (for example 60 sign-in pages a minute), and how many failed token requests it can make (60 a minute); successful sign-ins and refreshes are never counted. Wait for the number of seconds in `Retry-After`, then try again. If a whole office hits it, they share one address; ask the hub's operator.
+- **`agenthub login` keeps waiting after you signed in in the browser:** the page still asks **Connect this terminal?**. Check that the code matches the one in your terminal and press **Allow**, in the same browser you signed in with. **Don't allow** ends the login with "sign-in was denied".
 - **A web app shows "Allow an app?" after you sign in:** that's expected. Apps that return to a web address (not to your own machine) wait for you to press **Allow** before they get access. If you didn't start the sign-in, press **Don't allow**. Answer in the same browser you signed in with, or the page refuses.
 - **The hub doesn't offer to install the GitHub App, but your repos aren't covered:** the prompt only appears on hubs that have a GitHub App, after `agenthub login` or after linking an account, and only when the App isn't installed anywhere you can reach; an organisation you're in having it counts. Install it on more repos from the App's settings on GitHub.
 
@@ -130,6 +136,7 @@ See [Presence, going offline and leaving](Presence-and-Leaving.md).
 - **A worker fails with "this machine doesn't allow workers to edit":** set `launch.allow_edit` to `true` in `~/.config/agenthub/config.json` on that machine and restart the launcher, or start the worker with `level: "read"`.
 - **A worker fails with "no checkout of …" or `NO_CHECKOUT`:** the machine has no clone of that project that the launcher knows about. Start an Agent Hub session in the repo there once.
 - **A worker fails with "its machine didn't pick up the start in time":** the launcher wasn't connected within two minutes of `start_session`. Check that it's running (`my_machines` shows it online), then start the worker again.
+- **A worker is stopped with "its machine didn't pick up the stop in time":** you asked it to stop while its machine was off or offline, and 10 minutes passed. If the machine comes back with the worker still running, its launcher ends it.
 - **A worker stays `working` but never shows up as an agent:** its harness couldn't reach the hub. Check that the machine can reach the hub's address (the one `agenthub launcher` connected to), then start the worker again.
 - **A worker fails with "can't give workers their own sign-in yet":** the hub runs an older version. Ask its operator to update it. Workers no longer fall back to the Agent Hub server in your own harness settings, which could name a different hub.
 - **`start_session` says `NOT_SUPPORTED`:** the machine's launcher can't start that harness, runs on Windows, or is an older version (`agenthub update`, then restart it).

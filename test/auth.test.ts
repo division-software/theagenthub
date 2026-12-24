@@ -126,6 +126,12 @@ async function signInThroughCodeHost(start: Response, instanceId: string, code: 
   return { providerUrl, callback: await get(`/oauth/callback/${instanceId}?code=${code}&state=${state}`, [cookie, txnCookie].filter(Boolean).join("; ")) };
 }
 
+/** Answers the page a device sign-in ends on ("Connect this device?"), in the browser that signed in. */
+async function answerDevice(callback: Response, decision: "allow" | "deny" = "allow", cookie = cookiesOf(callback)) {
+  const txn = /name="txn" value="([^"]+)"/.exec(await callback.clone().text())![1]!;
+  return postForm("/oauth/consent", { txn, decision }, cookie);
+}
+
 describe("discovery", () => {
   it("publishes protected-resource and authorization-server metadata", async () => {
     const pr = await (await get("/.well-known/oauth-protected-resource")).json();
@@ -406,6 +412,17 @@ describe("consent for web apps", () => {
     webClient = ((await res.json()) as { client_id: string }).client_id;
   });
 
+  it("shows a refused request here instead of sending the browser to an https redirect", async () => {
+    const good = { response_type: "code", client_id: webClient, redirect_uri: webRedirect, code_challenge: s256(verifier), code_challenge_method: "S256" };
+    // Anyone can register an app, so an error redirect would let a hub link lead to any site, before anyone signed in.
+    for (const wrong of [{ response_type: "token" }, { code_challenge_method: "plain" }, { resource: "https://other.example/mcp" }]) {
+      const res = await get(`/oauth/authorize?${new URLSearchParams({ ...good, ...wrong })}`);
+      expect(res.status).toBe(400);
+      expect(res.headers.get("location")).toBeNull();
+      expect(await res.text()).toContain("Request refused");
+    }
+  });
+
   it("asks before issuing a code to an https redirect, and issues it only after Allow", async () => {
     const { callback, session } = await signInTo(webClient, webRedirect);
     expect(callback.status).toBe(200);
@@ -462,13 +479,99 @@ describe("device flow", () => {
     const entered = await postForm("/device", { user_code: d.user_code.toLowerCase().replace("-", " ") });
     const { callback } = await signInThroughCodeHost(entered, "acme-ghes", "bob-code");
     expect(callback.status).toBe(200);
-    expect(await callback.text()).toContain("Signed in as bob");
+    const allowed = await answerDevice(callback);
+    expect(allowed.status).toBe(200);
+    expect(await allowed.text()).toContain("Signed in as bob");
 
     clock = new Date(clock.getTime() + 20_000);
     const ok = await poll();
     expect(ok.status).toBe(200);
     expect(((await ok.json()) as { access_token: string }).access_token).toMatch(/^aha_/);
     expect(((await (await poll()).json()) as { error: string }).error).toBe("invalid_grant"); // single use
+  });
+
+  describe("the Allow step", () => {
+    async function opened(resource?: string, signInAfterMs = 0) {
+      const d = (await (await postForm("/oauth/device_authorization", { client_id: CLI_CLIENT_ID, ...(resource ? { resource } : {}) })).json()) as { device_code: string; user_code: string };
+      clock = new Date(clock.getTime() + signInAfterMs);
+      // Someone else entered the code; the person only opens the sign-in link that came back, in their own browser.
+      const { callback } = await signInThroughCodeHost(await postForm("/device", { user_code: d.user_code }), "acme-ghes", "bob-code");
+      const poll = async () => {
+        clock = new Date(clock.getTime() + 20_000);
+        const res = await postForm("/oauth/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: d.device_code, client_id: CLI_CLIENT_ID });
+        return { status: res.status, ...((await res.json()) as { error?: string; access_token?: string }) };
+      };
+      return { d, callback, poll };
+    }
+
+    it("gives the terminal nothing until the person presses Allow", async () => {
+      const { callback, poll } = await opened();
+      expect(await poll()).toMatchObject({ status: 400, error: "authorization_pending" });
+      expect((await answerDevice(callback)).status).toBe(200);
+      expect((await poll()).access_token).toMatch(/^aha_/);
+    });
+
+    it("shows the code to compare, who it signs in as, and what is connecting", async () => {
+      const cli = await opened();
+      const page = await cli.callback.text();
+      expect(page).toContain(cli.d.user_code);
+      expect(page).toContain("<strong>bob</strong>");
+      expect(page).not.toContain("start agents on");
+      const launcher = await opened(authServer.launcherResource);
+      expect(await launcher.callback.text()).toContain("start agents on that machine");
+    });
+
+    it("takes the answer only from the browser that signed in, once", async () => {
+      const { callback, poll } = await opened();
+      expect((await answerDevice(callback, "allow", "")).status).toBe(403);
+      expect((await answerDevice(callback)).status).toBe(400);
+      expect(await poll()).toMatchObject({ error: "authorization_pending" });
+    });
+
+    it("tells the terminal when the person doesn't allow it", async () => {
+      const { callback, poll } = await opened();
+      const res = await answerDevice(callback, "deny");
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain("Nothing was connected");
+      expect(await poll()).toMatchObject({ status: 400, error: "access_denied" });
+    });
+
+    it("refuses an answer that comes after the code expired", async () => {
+      // The person signs in halfway through the code's 10 minutes, so the Allow page itself is still good when it runs out.
+      const { callback, d } = await opened(undefined, 5 * 60_000);
+      clock = new Date(clock.getTime() + 5 * 60_000 + 1000);
+      const res = await answerDevice(callback);
+      expect(res.status).toBe(400);
+      expect((await authStore.getDeviceGrantByUserCode(d.user_code))!.status).toBe("pending");
+    });
+
+    it("keeps the first answer when two arrive at once", async () => {
+      const { callback, d, poll } = await opened();
+      const pending = (await authStore.getDeviceGrantByUserCode(d.user_code))!;
+      await authStore.answerDeviceGrant(pending.deviceCodeHash, { status: "denied" });
+      const spy = vi.spyOn(authStore, "getDeviceGrantByUserCode").mockResolvedValueOnce(pending); // read just before the other answer
+      const res = await answerDevice(callback);
+      spy.mockRestore();
+      expect(res.status).toBe(400);
+      expect(await poll()).toMatchObject({ error: "access_denied" });
+    });
+  });
+
+  it("keeps an approval that arrives while the terminal is asking, and gives out one token for it", async () => {
+    const d = (await (await postForm("/oauth/device_authorization", { client_id: CLI_CLIENT_ID })).json()) as { device_code: string; user_code: string };
+    const poll = () => postForm("/oauth/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: d.device_code, client_id: CLI_CLIENT_ID });
+    const user = await authStore.createUser("device-racer", clock);
+    const read = authStore.getDeviceGrantByCode.bind(authStore);
+    const spy = vi.spyOn(authStore, "getDeviceGrantByCode").mockImplementationOnce(async (hash) => {
+      const g = (await read(hash))!;
+      await authStore.putDeviceGrant({ ...g, status: "approved", userId: user.id }); // Allow, just after the poll read the grant
+      return g;
+    });
+    expect(((await (await poll()).json()) as { error: string }).error).toBe("authorization_pending");
+    spy.mockRestore();
+    clock = new Date(clock.getTime() + 20_000);
+    const both = await Promise.all([poll(), poll()]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 400]);
   });
 
   describe("the install step on the success page", () => {
@@ -478,7 +581,7 @@ describe("device flow", () => {
       const d = (await start.json()) as { user_code: string };
       const { callback } = await signInThroughCodeHost(await postForm("/device", { user_code: d.user_code }), instanceId, "bob-code");
       expect(callback.status).toBe(200);
-      return callback.text();
+      return (await answerDevice(callback)).text();
     }
     const gh = () => authServer["d"].registry.get("acme-ghes")!;
     beforeAll(() => {
@@ -532,7 +635,7 @@ describe("launcher token exchange", () => {
   async function deviceSignIn(code: string, resource?: string): Promise<Tokens> {
     const d = (await (await postForm("/oauth/device_authorization", { client_id: CLI_CLIENT_ID, ...(resource ? { resource } : {}) })).json()) as { device_code: string; user_code: string };
     const { callback } = await signInThroughCodeHost(await postForm("/device", { user_code: d.user_code }), "acme-ghes", code);
-    expect(callback.status).toBe(200);
+    expect((await answerDevice(callback)).status).toBe(200);
     const res = await postForm("/oauth/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: d.device_code, client_id: CLI_CLIENT_ID });
     expect(res.status).toBe(200);
     return (await res.json()) as Tokens;
@@ -573,6 +676,24 @@ describe("launcher token exchange", () => {
     const m = authStore as MemoryAuthStore;
     return [m.access.size, m.refresh.size, [...m.refresh.values()].filter((t) => t.revoked || t.rotatedAt).length];
   }
+
+  it("doesn't bring back a sign-in that's revoked while it's being refreshed", async () => {
+    const cli = await deviceSignIn("alice-code");
+    const { userId, familyId } = (await tokenRecord(cli.access_token))!;
+    const read = authStore.getRefreshToken.bind(authStore);
+    const spy = vi.spyOn(authStore, "getRefreshToken").mockImplementationOnce(async (hash) => {
+      const t = await read(hash);
+      const before = t && { ...t };
+      await authStore.revokeFamily(familyId); // disconnected just after the refresh request read its token
+      return before;
+    });
+    const res = await refresh(cli.refresh_token);
+    spy.mockRestore();
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("invalid_grant");
+    expect((await authStore.listGrants(userId, authServer.resource, clock)).map((g) => g.familyId)).not.toContain(familyId);
+    expect((await refresh(cli.refresh_token)).status).toBe(400);
+  });
 
   it("exchanges a CLI sign-in's refresh token for a launcher credential of the same person, as its own grant", async () => {
     const cli = await deviceSignIn("alice-code");

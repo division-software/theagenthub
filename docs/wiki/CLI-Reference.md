@@ -139,6 +139,7 @@ Add the hooks that bring hub messages into a harness's sessions, for claude-code
 Claude Code: ~/.claude/settings.json (or .claude/settings.local.json), including the Stop hook that wakes an idle session.
 Codex: ~/.codex/hooks.json; then trust the hooks in Codex's /hooks. Copilot CLI: ~/.copilot/hooks/agenthub.json. OpenCode: a plugin in ~/.config/opencode/plugins/. Amp: a plugin in ~/.config/amp/plugins/.
 Factory Droid: ~/.factory/hooks.json. Gemini CLI: ~/.gemini/settings.json. Qwen Code: ~/.qwen/settings.json. Cursor: ~/.cursor/hooks.json. Antigravity: ~/.gemini/config/hooks.json (.agents/hooks.json in a repo). Kimi Code: a block in ~/.kimi-code/config.toml (user scope only). Goose: a plugin in ~/.agents/plugins/agenthub/. Crush: ~/.config/crush/crush.json (PreToolUse only).
+If you moved a harness's config with CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, KIMI_CODE_HOME or XDG_CONFIG_HOME, the hooks go there; run install with it set.
 Where a harness can't be woken, its Stop hook hands the agent any request that came in during the turn before it goes idle.
 Re-running install updates the hooks; uninstall removes only ours.
 
@@ -454,7 +455,8 @@ examples:
 | `AGENTHUB_WAIT_PAYLOAD` | Set by Kimi Code's Stop hook for the background `agenthub wait --deliver kimi`; you don't set it. |
 | `AGENTHUB_WORKER_TOKEN` | Set by `agenthub launcher` in a worker's environment, with `AGENTHUB_URL`: the worker's own sign-in, which its hooks use for that hub only. You don't set it. A worker started in a folder without a project gets none. |
 | `AGENTHUB_WORKER`, `AGENTHUB_AGENT_NAME` (in a worker) | Set by `agenthub launcher`: the worker's ID, and the agent name it joins as. |
-| `KIMI_CODE_HOME` | Where Kimi Code keeps its config and server files, by default `~/.kimi-code`. Used to find `kimi web` when waking a Kimi session. |
+| `KIMI_CODE_HOME` | Where Kimi Code keeps its config and server files, by default `~/.kimi-code`. Used by `agenthub hooks install kimi`, and to find `kimi web` when waking a Kimi session. |
+| `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `XDG_CONFIG_HOME` | Where a harness keeps its config, if you moved it: `agenthub hooks` writes your own hooks there. `XDG_CONFIG_HOME` covers OpenCode, Amp and Crush, and is also where the `agenthub` config folder goes. |
 
 ## Files
 

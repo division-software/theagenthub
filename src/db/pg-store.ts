@@ -14,9 +14,10 @@ import {
   type OAuthClient,
   type RefreshToken,
 } from "../auth/store.js";
+import { CLAIMABLE } from "../messages/types.js";
 import type { AuditEntry, HubEvent, InboxQuery, Message, MessageCondition, MessagePatch, NewMessage } from "../messages/types.js";
 import { mergeActivity } from "../projects/store.js";
-import type { ActivityEntry, Agent, Approval, ApprovalState, AutoStart, Feedback, Directive, DirectiveState, LauncherCommand, LinkedAccount, Machine, Membership, Project, ProjectNote, RemovedProject, RetiredReason, Store, Traffic, Trigger, TriggerEvent, Worker, WorkerLogEvent } from "../projects/store.js";
+import type { ActivityEntry, Agent, AgentPatch, Approval, ApprovalState, AutoStart, Feedback, Directive, DirectiveState, LauncherCommand, LinkedAccount, Machine, Membership, Project, ProjectNote, RemovedProject, RetiredReason, Store, Traffic, Trigger, TriggerEvent, Worker, WorkerLogEvent, WorkerState } from "../projects/store.js";
 import type { Sealer } from "./seal.js";
 
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -28,8 +29,8 @@ export class PgStore implements Store, AuthStore {
     private readonly sealer: Sealer,
   ) {}
 
-  private async one(sql: string, params: unknown[] = []): Promise<Row | undefined> {
-    return (await this.pool.query(sql, params)).rows[0];
+  private async one(sql: string, params: unknown[] = [], db: Pool | PoolClient = this.pool): Promise<Row | undefined> {
+    return (await db.query(sql, params)).rows[0];
   }
 
   /** Message bodies and results are sealed at rest, like code-host tokens. */
@@ -96,6 +97,9 @@ export class PgStore implements Store, AuthStore {
   /** Runs `fn` in one transaction: all of it happens, or none of it. */
   private async tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
     const c = await this.pool.connect();
+    // A connection that drops rejects the query it's running; its error event alone would end the process.
+    const dropped = () => undefined;
+    c.on("error", dropped);
     try {
       await c.query("BEGIN");
       const out = await fn(c);
@@ -105,6 +109,7 @@ export class PgStore implements Store, AuthStore {
       await c.query("ROLLBACK").catch(() => undefined);
       throw err;
     } finally {
+      c.off("error", dropped);
       c.release();
     }
   }
@@ -160,7 +165,7 @@ export class PgStore implements Store, AuthStore {
   }
 
   async getProjectByAlias(projectId: string): Promise<Project | undefined> {
-    const r = await this.one("SELECT * FROM projects WHERE aliases @> ARRAY[$1]::text[] LIMIT 1", [projectId]);
+    const r = await this.one("SELECT * FROM projects WHERE aliases @> ARRAY[$1]::text[] ORDER BY (project_id = $1) DESC, created_at DESC LIMIT 1", [projectId]);
     return r && projectFromRow(r);
   }
 
@@ -177,6 +182,29 @@ export class PgStore implements Store, AuthStore {
          is_public = EXCLUDED.is_public, membership_mode = EXCLUDED.membership_mode, min_access = EXCLUDED.min_access`,
       [p.key, p.projectId, p.instanceId, p.externalId, p.aliases, p.isPublic, p.membershipMode, p.minAccess, p.createdAt],
     );
+  }
+
+  async updateProjectRepo(key: string, projectId: string, isPublic: boolean): Promise<Project | undefined> {
+    return this.tx(async (c) => {
+      const { rows } = await c.query(
+        `UPDATE projects SET project_id = $2, is_public = $3,
+           aliases = CASE WHEN aliases @> ARRAY[$2]::text[] THEN aliases ELSE array_append(aliases, $2::text) END
+         WHERE key = $1 RETURNING *`,
+        [key, projectId, isPublic],
+      );
+      if (!rows[0]) return undefined;
+      await c.query("UPDATE projects SET aliases = array_remove(aliases, $2::text) WHERE key <> $1 AND aliases @> ARRAY[$2]::text[]", [key, projectId]);
+      return projectFromRow(rows[0]);
+    });
+  }
+
+  async updateProjectSettings(key: string, change: Partial<Pick<Project, "membershipMode" | "minAccess">>): Promise<Project | undefined> {
+    const r = await this.one("UPDATE projects SET membership_mode = COALESCE($2, membership_mode), min_access = COALESCE($3, min_access) WHERE key = $1 RETURNING *", [
+      key,
+      change.membershipMode ?? null,
+      change.minAccess ?? null,
+    ]);
+    return r && projectFromRow(r);
   }
 
   async getMembership(userId: string, projectKey: string): Promise<Membership | undefined> {
@@ -197,6 +225,10 @@ export class PgStore implements Store, AuthStore {
     return !!(await this.one("SELECT 1 FROM invites WHERE project_key = $1 AND login = $2", [projectKey, login]));
   }
 
+  async hasOldInvite(projectKey: string, login: string): Promise<boolean> {
+    return !!(await this.one("SELECT 1 FROM invites WHERE project_key = $1 AND login = $2 AND NOT exact", [projectKey, login]));
+  }
+
   async deleteMembership(userId: string, projectKey: string): Promise<void> {
     await this.pool.query("DELETE FROM memberships WHERE user_id = $1 AND project_key = $2", [userId, projectKey]);
   }
@@ -210,7 +242,7 @@ export class PgStore implements Store, AuthStore {
   }
 
   async addInvite(projectKey: string, login: string): Promise<void> {
-    await this.pool.query("INSERT INTO invites (project_key, login) VALUES ($1, $2) ON CONFLICT DO NOTHING", [projectKey, login]);
+    await this.pool.query("INSERT INTO invites (project_key, login, exact) VALUES ($1, $2, true) ON CONFLICT (project_key, login) DO UPDATE SET exact = true", [projectKey, login]);
   }
 
   async deleteInvite(projectKey: string, login: string): Promise<void> {
@@ -266,6 +298,28 @@ export class PgStore implements Store, AuthStore {
     );
   }
 
+  async updateAgent(handle: string, patch: AgentPatch): Promise<Agent | undefined> {
+    const sets: string[] = [];
+    const params: unknown[] = [handle];
+    const set = (col: string, v: unknown, expr = (p: string) => p) => {
+      if (v === undefined) return;
+      params.push(v);
+      sets.push(`${col} = ${expr(`$${params.length}`)}`);
+    };
+    set("lease_expires_at", patch.leaseExpiresAt);
+    set("last_seen", patch.lastSeen);
+    set("last_active", patch.lastActive);
+    set("idle", patch.idle);
+    set("offline_notified", patch.offlineNotified);
+    // GREATEST ignores a null, so the first cursor is set too.
+    set("event_cursor", patch.eventCursor, (p) => `GREATEST(event_cursor, ${p}::bigint)`);
+    set("message_cursor", patch.messageCursor, (p) => `GREATEST(message_cursor, ${p}::bigint)`);
+    set("card", patch.card && JSON.stringify(patch.card), (p) => `card || ${p}::jsonb`);
+    if (!sets.length) return this.getAgentByHandle(handle);
+    const r = await this.one(`UPDATE agents SET ${sets.join(", ")} WHERE handle = $1 RETURNING *`, params);
+    return r && agentFromRow(r);
+  }
+
   async retireHandle(handle: string, reason: RetiredReason): Promise<void> {
     await this.pool.query("INSERT INTO retired_handles (handle, reason) VALUES ($1, $2) ON CONFLICT (handle) DO NOTHING", [handle, reason]);
   }
@@ -319,8 +373,8 @@ export class PgStore implements Store, AuthStore {
     return rows.map(agentFromRow);
   }
 
-  async listStaleAgents(before: Date): Promise<Agent[]> {
-    const { rows } = await this.pool.query("SELECT * FROM agents WHERE last_seen < $1 AND NOT offline_notified", [before]);
+  async markStaleAgents(before: Date): Promise<Agent[]> {
+    const { rows } = await this.pool.query("UPDATE agents SET offline_notified = true WHERE last_seen < $1 AND NOT offline_notified RETURNING *", [before]);
     return rows.map(agentFromRow);
   }
 
@@ -395,6 +449,15 @@ export class PgStore implements Store, AuthStore {
   async listAgentDirectives(userId: string, projectKey: string, agentName: string, limit: number): Promise<Directive[]> {
     const { rows } = await this.pool.query("SELECT * FROM directives WHERE user_id = $1 AND project_key = $2 AND agent_name = $3 ORDER BY created_at DESC LIMIT $4", [userId, projectKey, agentName, limit]);
     return rows.map(directiveFromRow);
+  }
+
+  async updateWorker(id: string, from: readonly WorkerState[], patch: Partial<Pick<Worker, "state" | "reply" | "error">>, at: Date): Promise<Worker | undefined> {
+    const r = await this.one(
+      `UPDATE workers SET state = COALESCE($3, state), reply = COALESCE($4, reply), error = COALESCE($5, error), updated_at = $6
+       WHERE id = $1 AND state = ANY($2) RETURNING *`,
+      [id, from, patch.state ?? null, patch.reply ?? null, patch.error ?? null, at],
+    );
+    return r && workerFromRow(r);
   }
 
   async listMachineWorkers(machineId: string): Promise<Worker[]> {
@@ -665,7 +728,11 @@ export class PgStore implements Store, AuthStore {
 
   // ------------------------------------------------------------ messages and events
 
-  async insertMessage(m: NewMessage): Promise<Message> {
+  insertMessage(m: NewMessage): Promise<Message> {
+    return this.storeMessage(m, this.pool);
+  }
+
+  private async storeMessage(m: NewMessage, db: Pool | PoolClient): Promise<Message> {
     const r = await this.one(
       `INSERT INTO messages (id, project_key, from_agent_id, from_user_id, to_addr, to_kind, to_value, type, priority, subject, body,
                              refs, status, claimed_by, claimed_by_user_id, claim_expires_at, declined_by, thread_id, in_reply_to,
@@ -697,6 +764,7 @@ export class PgStore implements Store, AuthStore {
         m.expiresAt,
         m.closedAt ?? null,
       ],
+      db,
     );
     return this.messageRow(r!);
   }
@@ -709,7 +777,14 @@ export class PgStore implements Store, AuthStore {
   /** A single conditional UPDATE, so two agents racing for one claim can't both win. */
   async handOverMessages(projectKey: string, agentId: string, owner: string): Promise<number> {
     const r = await this.pool.query(
-      `UPDATE messages SET
+      `WITH mine AS (
+         SELECT id FROM messages
+         WHERE project_key = $1 AND status IN ('pending', 'claimed')
+           AND ((to_kind = 'agent' AND to_value = $2) OR (status = 'claimed' AND claimed_by = $2))
+         ORDER BY seq FOR UPDATE
+       ), renumbered AS (SELECT id, nextval('hub_seq') AS seq FROM mine)
+       UPDATE messages m SET
+         seq = r.seq,
          to_kind = CASE WHEN to_kind = 'agent' AND to_value = $2 THEN 'user' ELSE to_kind END,
          to_value = CASE WHEN to_kind = 'agent' AND to_value = $2 THEN $3 ELSE to_value END,
          to_addr = CASE WHEN to_kind = 'agent' AND to_value = $2 THEN '@' || $3 ELSE to_addr END,
@@ -717,14 +792,24 @@ export class PgStore implements Store, AuthStore {
          claimed_by_user_id = CASE WHEN status = 'claimed' AND claimed_by = $2 THEN NULL ELSE claimed_by_user_id END,
          claim_expires_at = CASE WHEN status = 'claimed' AND claimed_by = $2 THEN NULL ELSE claim_expires_at END,
          claimed_by = CASE WHEN status = 'claimed' AND claimed_by = $2 THEN NULL ELSE claimed_by END
-       WHERE project_key = $1 AND status IN ('pending', 'claimed')
-         AND ((to_kind = 'agent' AND to_value = $2) OR (status = 'claimed' AND claimed_by = $2))`,
+       FROM renumbered r WHERE m.id = r.id`,
       [projectKey, agentId, owner],
     );
     return r.rowCount ?? 0;
   }
 
-  async updateMessage(id: string, cond: MessageCondition, patch: MessagePatch): Promise<Message | undefined> {
+  updateMessage(id: string, cond: MessageCondition, patch: MessagePatch): Promise<Message | undefined> {
+    return this.patchMessage(id, cond, patch, this.pool);
+  }
+
+  async closeMessage(id: string, cond: MessageCondition, patch: MessagePatch, reply: NewMessage): Promise<{ message: Message; reply: Message } | undefined> {
+    return this.tx(async (c) => {
+      const message = await this.patchMessage(id, cond, patch, c);
+      return message && { message, reply: await this.storeMessage(reply, c) };
+    });
+  }
+
+  private async patchMessage(id: string, cond: MessageCondition, patch: MessagePatch, db: Pool | PoolClient): Promise<Message | undefined> {
     const sets: string[] = [];
     const params: unknown[] = [id, cond.statuses];
     const set = (col: string, v: unknown) => {
@@ -738,17 +823,22 @@ export class PgStore implements Store, AuthStore {
     if (patch.declinedBy) set("declined_by", patch.declinedBy);
     if (patch.result !== undefined) set("result", this.sealText(patch.result));
     if (patch.closedAt) set("closed_at", patch.closedAt);
+    if (patch.reoffer) sets.push("seq = nextval('hub_seq')");
     if (!sets.length) return this.getMessage(id);
     const where = ["id = $1", "status = ANY($2)"];
     if (cond.claimedBy !== undefined) {
       params.push(cond.claimedBy);
       where.push(`claimed_by = $${params.length}`);
     }
+    if (cond.declines !== undefined) {
+      params.push(cond.declines);
+      where.push(`cardinality(declined_by) = $${params.length}`);
+    }
     if (cond.claimExpiredBefore) {
       params.push(cond.claimExpiredBefore);
       where.push(`claim_expires_at <= $${params.length}`);
     }
-    const r = await this.one(`UPDATE messages SET ${sets.join(", ")} WHERE ${where.join(" AND ")} RETURNING *`, params);
+    const r = await this.one(`UPDATE messages SET ${sets.join(", ")} WHERE ${where.join(" AND ")} RETURNING *`, params, db);
     return r && this.messageRow(r);
   }
 
@@ -756,13 +846,14 @@ export class PgStore implements Store, AuthStore {
     const { rows } = await this.pool.query(
       `SELECT * FROM messages
        WHERE project_key = $1 AND status IN ('pending', 'claimed')
-         AND (to_kind = 'all'
+         AND from_agent_id <> $2 AND from_agent_id <> '@' || $3
+         AND ((to_kind = 'all' AND seq > $7)
               OR (to_kind = 'agent' AND to_value = $2)
               OR (to_kind = 'user' AND to_value = $3)
               OR (to_kind = 'cap' AND to_value = ANY($4)))
          AND seq > $5
        ORDER BY seq LIMIT $6`,
-      [projectKey, q.agentId, q.owner, q.caps, q.afterSeq ?? 0, q.limit ?? 500],
+      [projectKey, q.agentId, q.owner, q.caps, q.afterSeq ?? 0, q.limit ?? 500, q.broadcastsAfterSeq ?? 0],
     );
     return rows.map((r) => this.messageRow(r));
   }
@@ -793,15 +884,23 @@ export class PgStore implements Store, AuthStore {
   }
 
   async listThread(threadId: string): Promise<Message[]> {
-    const { rows } = await this.pool.query("SELECT * FROM messages WHERE thread_id = $1 ORDER BY seq LIMIT 200", [threadId]);
+    const { rows } = await this.pool.query("SELECT * FROM messages WHERE thread_id = $1 ORDER BY created_at, seq LIMIT 200", [threadId]);
     return rows.map((r) => this.messageRow(r));
   }
 
-  async expireMessages(now: Date): Promise<Message[]> {
-    const { rows } = await this.pool.query(
+  async expireMessages(now: Date): Promise<number> {
+    const r = await this.pool.query(
       `UPDATE messages SET status = 'expired', closed_at = $1, claim_expires_at = NULL
-       WHERE status IN ('pending', 'claimed') AND expires_at <= $1 RETURNING *`,
-      [now],
+       WHERE status IN ('pending', 'claimed') AND expires_at <= $1 AND type <> ALL($2)`,
+      [now, [...CLAIMABLE]],
+    );
+    return r.rowCount ?? 0;
+  }
+
+  async listExpiredRequests(now: Date, limit: number): Promise<Message[]> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM messages WHERE status IN ('pending', 'claimed') AND expires_at <= $1 AND type = ANY($2) ORDER BY seq LIMIT $3`,
+      [now, [...CLAIMABLE], limit],
     );
     return rows.map((r) => this.messageRow(r));
   }
@@ -941,8 +1040,8 @@ export class PgStore implements Store, AuthStore {
     );
   }
 
-  async putAccessToken(t: AccessToken): Promise<void> {
-    await this.pool.query(
+  async putAccessToken(t: AccessToken, db: Pool | PoolClient = this.pool): Promise<void> {
+    await db.query(
       "INSERT INTO access_tokens (token_hash, user_id, client_id, scope, resource, family_id, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
       [t.tokenHash, t.userId, t.clientId, t.scope, t.resource, t.familyId, t.expiresAt],
     );
@@ -963,13 +1062,29 @@ export class PgStore implements Store, AuthStore {
     );
   }
 
-  async putRefreshToken(t: RefreshToken): Promise<void> {
-    await this.pool.query(
+  async putRefreshToken(t: RefreshToken, db: Pool | PoolClient = this.pool): Promise<void> {
+    await db.query(
       `INSERT INTO refresh_tokens (token_hash, user_id, client_id, scope, resource, family_id, expires_at, rotated_at, revoked)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (token_hash) DO UPDATE SET rotated_at = EXCLUDED.rotated_at, revoked = EXCLUDED.revoked`,
       [t.tokenHash, t.userId, t.clientId, t.scope, t.resource, t.familyId, t.expiresAt, t.rotatedAt ?? null, t.revoked],
     );
+  }
+
+  async renewTokens(tokenHash: string, at: Date, access: AccessToken, refresh: RefreshToken): Promise<boolean> {
+    return this.tx(async (c) => {
+      await this.lockFamily(c, refresh.familyId);
+      const rotated = await c.query("UPDATE refresh_tokens SET rotated_at = COALESCE(rotated_at, $2) WHERE token_hash = $1 AND NOT revoked", [tokenHash, at]);
+      if (!rotated.rowCount) return false;
+      await this.putAccessToken(access, c);
+      await this.putRefreshToken(refresh, c);
+      return true;
+    });
+  }
+
+  /** One renewal or revocation of a token family at a time, so a renewal can't add tokens a revocation doesn't see. */
+  private async lockFamily(c: PoolClient, familyId: string): Promise<void> {
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`token-family:${familyId}`]);
   }
 
   async getRefreshToken(tokenHash: string): Promise<RefreshToken | undefined> {
@@ -1028,8 +1143,11 @@ export class PgStore implements Store, AuthStore {
   }
 
   async revokeFamily(familyId: string): Promise<void> {
-    await this.pool.query("DELETE FROM access_tokens WHERE family_id = $1", [familyId]);
-    await this.pool.query("UPDATE refresh_tokens SET revoked = true WHERE family_id = $1", [familyId]);
+    await this.tx(async (c) => {
+      await this.lockFamily(c, familyId);
+      await c.query("DELETE FROM access_tokens WHERE family_id = $1", [familyId]);
+      await c.query("UPDATE refresh_tokens SET revoked = true WHERE family_id = $1", [familyId]);
+    });
   }
 
   async putDeviceGrant(g: DeviceGrant): Promise<void> {
@@ -1040,6 +1158,24 @@ export class PgStore implements Store, AuthStore {
          interval_sec = EXCLUDED.interval_sec, last_polled_at = EXCLUDED.last_polled_at`,
       [g.deviceCodeHash, g.userCode, g.clientId, g.scope, g.resource, g.status, g.userId ?? null, g.intervalSec, g.lastPolledAt ?? null, g.expiresAt],
     );
+  }
+
+  async answerDeviceGrant(deviceCodeHash: string, answer: { status: "approved"; userId: string } | { status: "denied" }): Promise<boolean> {
+    const r = await this.pool.query("UPDATE device_grants SET status = $2, user_id = $3 WHERE device_code_hash = $1 AND status = 'pending'", [
+      deviceCodeHash,
+      answer.status,
+      answer.status === "approved" ? answer.userId : null,
+    ]);
+    return !!r.rowCount;
+  }
+
+  async pollDeviceGrant(deviceCodeHash: string, at: Date, intervalSec: number): Promise<void> {
+    await this.pool.query("UPDATE device_grants SET last_polled_at = $2, interval_sec = $3 WHERE device_code_hash = $1 AND status = 'pending'", [deviceCodeHash, at, intervalSec]);
+  }
+
+  async useDeviceGrant(deviceCodeHash: string): Promise<DeviceGrant | undefined> {
+    const r = await this.one("UPDATE device_grants SET status = 'used' WHERE device_code_hash = $1 AND status = 'approved' RETURNING *", [deviceCodeHash]);
+    return r && deviceFromRow(r);
   }
 
   async getDeviceGrantByCode(deviceCodeHash: string): Promise<DeviceGrant | undefined> {

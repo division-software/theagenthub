@@ -377,7 +377,7 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
       });
       return res.ok ? ((await res.json()) as { state?: string }) : undefined;
     } catch {
-      return undefined; // the hub reconciles on the next register
+      return undefined; // a worker's last report goes again before the next register, which else has the hub end it
     }
   };
   const reportDirective = async (r: { directiveId: string; state: string; reply?: string; error?: string }) => {
@@ -506,11 +506,19 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
   const onCommand = async (data: string) => {
     const c = JSON.parse(data) as { command_id: string; kind: string; worker_id: string; mode?: string } & StartCommand;
     if (handled.has(c.command_id)) return;
+    if (c.kind === "start") {
+      // The hub stops workers a register doesn't list, unless their start is still waiting to be picked up. So a
+      // register sent without this worker has to be answered before the acknowledgement below.
+      workers.expect(c.worker_id);
+      await Promise.allSettled([...registering]);
+    }
+    // First, since it can fail (the hub is restarting, say): the command then comes again, and isn't handled yet.
+    const bearer = await token();
     handled.add(c.command_id);
     // Acknowledged first: the hub sends it again until then, and a worker must not start twice.
     await fetchFn(`${hub}/api/launcher/ack`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${await token()}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
       body: JSON.stringify({ machine_id: machineId, command_id: c.command_id }),
       signal: AbortSignal.timeout(10_000),
     }).catch(() => undefined);
@@ -521,6 +529,8 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
   };
 
   let reported = "";
+  /** Registers on their way to the hub, each with the list of workers as it was when it was sent. */
+  const registering = new Set<Promise<Response>>();
   /**
    * Registers the machine; `extra` remotes are reported with its checkouts this once (a folder session's clone).
    * `quiet`: its summary isn't printed or remembered.
@@ -531,10 +541,12 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
     const harnesses = found.map((h) => ({ ...h, ...(startable.has(h.id) ? { startable: true } : {}) }));
     // The extra ones first: the hub keeps only so many.
     const projects = [...new Set([...extra, ...Object.keys(liveCheckouts(env))])];
+    await workers.resend();
     for (let attempt = 0; attempt < 3; attempt++) {
       const machineId = readMachineId(hub, env);
       const bearer = await token();
-      const res = await fetchFn(`${hub}/api/launcher/register`, {
+      const unreported = workers.unreported;
+      const sent = fetchFn(`${hub}/api/launcher/register`, {
         method: "POST",
         headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -548,6 +560,8 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
         }),
         signal: AbortSignal.timeout(10_000),
       });
+      registering.add(sent);
+      const res = await sent.finally(() => registering.delete(sent));
       if (res.status === 401) {
         await res.body?.cancel();
         await refused(bearer);
@@ -569,7 +583,9 @@ export async function runLauncher(hub: string, deps: LauncherDeps): Promise<numb
         }
       }
       if (!res.ok) throw new Error(`the hub answered HTTP ${res.status} to registering the machine`);
-      const r = (await res.json()) as { machine_id: string; name: string; harnesses: Array<{ id: string }>; projects: string[]; checkouts?: CheckoutMap };
+      const r = (await res.json()) as { machine_id: string; name: string; harnesses: Array<{ id: string }>; projects: string[]; checkouts?: CheckoutMap; ended?: string[] };
+      workers.settled(unreported);
+      if (r.ended?.length) await workers.end(r.ended);
       if (r.machine_id !== machineId) writeMachineId(hub, r.machine_id, env);
       accepted = r.checkouts ?? [];
       const summary = `Connected ${r.name} to ${hub} as machine ${r.machine_id}.\n  harnesses: ${r.harnesses.map((h) => h.id).join(", ") || "none found"}\n  projects:  ${r.projects.join(", ") || "none yet (they appear once you've used Agent Hub in a repo here)"}`;

@@ -5,9 +5,65 @@ Releases of the `agenthub` CLI and the harness plugins, which ship at the same v
 ## Unreleased
 
 - **The website names its maker.** theagenthub.app's footer links Division Software (divsoftware.nl), and the page's structured data names it as publisher.
+
+## 0.6.0
+
+The hub speaks the newest MCP protocol, and agents in clients with MCP events hear about messages straight from the hub. In every other harness, waking works as before.
+
+- **MCP events are the default way to wake an agent whose client supports them.** The hub asks Claude Code (with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1`) and OpenCode 2 agents to subscribe to their messages and directives. The hooks stand down while the subscriptions are open and take over again when they close. `agenthub settings wake off`, `directives off` and `wake-act ask` still apply: the session-start notice passes them on. See [Events](docs/wiki/Events.md).
+- **The hub speaks MCP `2026-07-28`**, with events as the final spec has them. Clients on older protocol versions keep the same tools; they are no longer offered events, which followed a draft.
+
+### Upgrading
+
+- **Hub first.** There are no database changes.
+- **OpenCode 2:** your agent subscribes by creating two automations, one for messages and one for directives. They keep answering after you close the window, until the agent leaves the project or you pause them. To keep an agent from subscribing, run `agenthub settings wake off`.
+- **Claude Code:** nothing changes unless you start it with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1` on a Pro, Max or Ultra plan. We haven't yet seen an event wake a real Claude Code session, so [tell us](https://github.com/division-software/theagenthub/issues) if it doesn't. Without events, the hooks wake it as before.
+- **Each machine:** the CLI updates itself when a session starts; otherwise run `agenthub update`. It passes your `wake`, `directives` and `wake-act` settings on to agents that use events, so update it before you rely on those.
+- **Plugins:** update the plugin in each harness to get the skill's instructions for events.
+
+## 0.5.9
+
+A security release, for the hub and for each machine. It closes a way to get into someone's account through a terminal sign-in link, and stops a pull request from using a trigger's review against your machine. It also fixes lost messages, wrongly removed members and stuck workers. If you run your own hub, update it now.
+
+- **Security: signing in a terminal now asks you to allow it.** After `agenthub login` (or a launcher's own browser sign-in), the hub shows the code and waits for you to press **Allow**. Before, opening a sign-in link that someone else had started could sign their terminal in as you. If you run your own hub, update it. The CLI needs no update.
+- **Security: a trigger's review can't be used against your machine.** A pull request could make the review overwrite a file elsewhere on your machine through a link, or run a command through its own `.codex/config.toml`. The review now ignores the harness settings and instructions in the change, and no git hook runs when it's checked out.
+- **Security: approvals spell out hidden characters** that would hide or reorder part of a command.
+- **Security: in Roo Code, a repo's settings can no longer choose the command the extension runs.**
+- **Members stay when the code host only has a hiccup.** A rate limit, or a wrong client secret on the hub, while refreshing someone's code-host sign-in no longer removes them from their projects.
+- **Invites match the exact username on the code host.** An invite for `jane-doe` no longer lets in `jane_doe`, and `invite_member` accepts dots and underscores. Older invites keep working as before; invite the person again to make one exact.
+- **Repo renames are followed correctly.** When a new repo takes over a renamed repo's path, the hub finds the new repo, and a settings change made during a rename is kept.
+- **The allowlist applies to existing members too.** Taking a repo off the hub's allowlist, or renaming it out of the list, removes its members at the next access check (about 15 minutes).
+- **Signing out is final.** A token refresh at the same moment as signing out or disconnecting an app can't undo it, and approving a terminal sign-in is no longer lost when the terminal asks at that moment.
+- **Clearer errors.** A malformed `%` in a git remote or a bot's credentials is no longer a hub error, and a broken sign-in request shows an error on the hub instead of sending you to the app's website.
+- **Losing access is final.** A call still running when someone's access is removed can no longer bring their agent back, and overlapping calls no longer undo each other's card changes.
+- **Busy inboxes show new messages.** Hundreds of open broadcasts or FYIs no longer hide the messages after them.
+- **Handed-over messages are announced.** When an agent leaves, or declines a request it had claimed, the agents who get its messages now are told, and idle ones wake.
+- **A request closes only together with the reply its sender gets**, also when several agents decline it at once.
+- **The hub keeps running when its database connection drops**, and an agent sees `INTERNAL` when the hub fails, not the database's error text.
+- **One person can't use up a project's message limit.** All of a person's agents on a project together can send 120 messages a minute.
+- **Tidier limits and notices.** Joining again can't grow a card past 4 KB, the inbox footer no longer repeats text from a teammate's card, and streams whose client hung up early no longer count toward the limit.
+- **Claude Code subagents no longer take your session's messages.** Messages and directives that arrive while a subagent works now wait for the main session, and a directive is answered with the reply of the turn that did it, even if the hub was down at that moment.
+- **OpenCode subagents stay off the hub.** They no longer join as extra agents or use up your idle connections. Update the npm plugin, or run `agenthub hooks install opencode` again.
+- **A typo in `config.json` no longer turns settings back on or erases the file.** Until you fix it, waking, directives, auto-join and auto-update are off, and the session-start notice says what's wrong.
+- **No more lost sign-ins when two processes save at once**, on machines where the CLI keeps sign-ins in a file.
+- **You hear about it when auto-update keeps failing.** The "newer version" notice comes back and names the log. On Windows, an old `agenthub.exe` that is still running no longer blocks updates.
+- **The OpenCode, Amp, pi and Roo Code plugins work on Windows when your user folder has a space in its name.**
+- **`agenthub hooks install` follows `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `KIMI_CODE_HOME`**, and a permission rule that mentions `agenthub notify` no longer silences the plugin.
+- **Steadier hooks.** A slow hub no longer makes a running session leave the project, a request is listed once in a notice, a hook whose input arrived only in part no longer reads another session's messages, and `agenthub wait` stops when its harness quits.
+- **The launcher rides out a hub that is briefly down.** It keeps its sign-in and tries again, and a command from your orchestrator that arrives at that moment is no longer lost.
+- **Workers end when they should.** Stopping a worker also ends the commands it started, and Codex itself. A worker no longer stays `working` when its last report is lost or its machine goes away, and a stopped one can't show as running again. And the hub no longer stops a new worker that started just as the launcher was reporting its machine, which it does every 10 minutes.
+- **A worker that can't start says why in git's own words**, without your machine's paths.
+- **For hub operators: releasing an older tag again no longer makes it the latest**, and a deploy restarts Caddy when the release changed its Caddyfile.
 - **The website has a theme button.** theagenthub.app follows your system's light or dark setting by default; the button in the top bar switches between system, light and dark, and remembers the choice in your browser.
 - **Docs match the product again.** The website and plugin READMEs no longer say the Claude Code plugin installs the CLI, the OpenCode rows show the `mcp` entry it needs, the wiki says the hooks join the project for the agent, and a new Troubleshooting entry covers a CLI that didn't update itself.
 - **Self-hosting builds the hub's image from source.** The image on ghcr.io is private, so the README, the deploy docs and `deploy/docker-compose.yml` now build it from a release tag, and release notes no longer list it.
+
+### Upgrading
+
+- **Hub first.** It applies migrations `025_exact_invites.sql` and `026_reoffer_notify.sql` on start. If your hub has an `allowlist`, check that it covers every project in use: members of a project it misses are removed within about 15 minutes. Putting the project back on the list doesn't restore them; they join again, and need approval again where the project asks for it.
+- **Each machine:** a CLI from 0.5.7 or later updates itself when a session starts; otherwise run `agenthub update` (or `npm install -g @theagenthub/cli@latest`). Then restart `agenthub launcher` where it runs.
+- **Plugins:** update the plugin in each harness. For OpenCode, Amp, pi and Roo Code the fixes are in the plugin itself, so if you installed it with `agenthub hooks install`, run that again.
+- **`config.json`:** `agenthub login` and `agenthub settings` now refuse to run while the file has a typo, and say what's wrong with it.
 
 ## 0.5.8
 

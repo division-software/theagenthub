@@ -50,7 +50,7 @@ What it can change is limited to your own things: it can start workers on machin
 | `my_workers` | Your workers, newest first, with their state and last reply |
 | `pending_approvals` | Your workers' permission prompts waiting for your answer: which worker, the tool (such as `Bash`) and what it wants to do. See [Approvals](#approvals) |
 | `answer_approval` | Your answer to one of them: `allow` or `deny` |
-| `stop_session` | Stops a worker, by `worker_id` or the agent it joined as: `graceful` (the default) or `kill` |
+| `stop_session` | Stops a worker, by `worker_id` or the agent it joined as: `graceful` (the default) or `kill`. If its machine is away and doesn't pick the stop up within 10 minutes, the worker counts as stopped, and the launcher ends it if the machine comes back |
 | `ask_worker` | Asks one of your sessions something and returns its reply in one call. Give the text and either a `worker_id` (one of your workers) or an `agent_id` (any of your agents). It waits up to `wait_seconds` (default 50, at most 50) and returns as soon as the reply comes. The answer has the `directive_id` and its state: `queued`, `delivered`, `done` (with the reply), `failed` or `expired`. If the reply hasn't come yet, call it again with only the `directive_id` to keep waiting; don't send the text again. See [Directives](#directives). |
 | `await_events` | News from your workers, oldest first: a worker replied (a turn ended), needs an approval, withdrew one (`approval_closed`: it was answered in the Claude app, or its turn ended), stopped or failed. Each event names its worker with its state and reply as they are now, cut at 1000 characters (`worker_status` has the whole reply). It returns a cursor; pass it back as `since` to get only what's new. Without `since` it starts with the last 10 minutes. It waits up to `wait_seconds` (default 50) and returns as soon as there is news, so call it again instead of sleeping. |
 | `send_directive`, `directive_status` | Deprecated: use `ask_worker`. `send_directive` sends an instruction and returns at once; `directive_status` (with `wait_seconds`, up to 50) shows its state and answer. They still work for now and will be removed in the next release. |
@@ -119,7 +119,7 @@ The hub keeps a worker's last 500 entries, each cut to one short line. `worker_s
 At `edit`, a Claude Code worker edits files in its worktree on its own, and runs commands that only read or change files there. Anything else that needs permission, such as running a program or a script, or touching files outside its worktree, it asks you about first:
 
 1. **You're asked.** The question goes to your orchestrator, and the worker shows `waiting_approval` until you answer.
-2. **Your orchestrator shows it to you.** `pending_approvals` lists each one: the tool, then exactly what would run, whole, then the worker's own description of it. Go by what would run, not by the description. A request too long to show whole is refused without asking.
+2. **Your orchestrator shows it to you.** `pending_approvals` lists each one: the tool, then exactly what would run, whole, then the worker's own description of it. Go by what would run, not by the description. Characters that would hide or reorder part of it are spelled out, like `\u202e`. A request too long to show whole is refused without asking.
 3. **You decide.** You tell your orchestrator `allow` or `deny`, and it answers with `answer_approval`. Allow lets that one action run. Deny refuses it, and the worker is told not to try another way.
 4. **No answer in 10 minutes means no.**
 

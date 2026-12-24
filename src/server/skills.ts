@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { ProtocolError, ProtocolErrorCode, type McpServer, type ServerExtension } from "@modelcontextprotocol/server";
+import { z } from "zod";
 
 /**
  * The MCP skills extension (SEP-2640): the hub serves its own `agenthub` skill to agents, so a harness that supports
- * skills over MCP gets the current one from the hub instead of the copy in a plugin. The SDK has no skills support, so
- * the hub answers skills/list and skills/get itself; the file is an ordinary MCP resource.
+ * skills over MCP gets the current one from the hub instead of the copy in a plugin. The file itself is an ordinary MCP
+ * resource.
  */
 export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 
@@ -61,26 +62,19 @@ export function registerSkillResources(server: McpServer): void {
   }));
 }
 
-/** Whether the agents' endpoint offers skills (only when the skill file is present). */
-export function skillsOffered(): boolean {
-  return agenthubSkill() !== null;
-}
-
-/**
- * Answers skills/list and skills/get on the agents' endpoint. Returns undefined for other methods, null for a
- * notification (nothing to answer).
- */
-export function handleSkillsRpc(body: unknown): Record<string, unknown> | null | undefined {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
-  const req = body as { id?: unknown; method?: unknown; params?: unknown };
-  if (req.method !== "skills/list" && req.method !== "skills/get") return undefined;
-  if (req.id === undefined) return null;
-  const id = typeof req.id === "string" || typeof req.id === "number" ? req.id : null;
+/** skills/list and skills/get on the agents' endpoint; undefined when the skill file isn't there. */
+export function skillsExtension(): ServerExtension | undefined {
   const skill = agenthubSkill();
-  if (req.method === "skills/list") {
-    return { jsonrpc: "2.0", id, result: { resultType: "complete", skills: skill ? [skill.entry] : [], ttlMs: TTL_MS, cacheScope: "public" } };
-  }
-  const params = req.params && typeof req.params === "object" ? (req.params as { uri?: unknown }) : {};
-  if (!skill || params.uri !== SKILL_URI) return { jsonrpc: "2.0", id, error: { code: -32602, message: "unknown skill" } };
-  return { jsonrpc: "2.0", id, result: { resultType: "complete", skill: skill.entry, ttlMs: TTL_MS, cacheScope: "public" } };
+  if (!skill) return undefined;
+  const cache = { ttlMs: TTL_MS, cacheScope: "public" };
+  return {
+    id: SKILLS_EXTENSION,
+    setup(ctx) {
+      ctx.setRequestHandler("skills/list", { params: z.looseObject({}).optional() }, () => ({ resultType: "complete", skills: [skill.entry], ...cache }));
+      ctx.setRequestHandler("skills/get", { params: z.looseObject({ uri: z.string() }) }, ({ uri }) => {
+        if (uri !== SKILL_URI) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "unknown skill");
+        return { resultType: "complete", skill: skill.entry, ...cache };
+      });
+    },
+  };
 }

@@ -9,11 +9,11 @@ import { rememberCheckout, repoRoot } from "./checkouts.js";
 import type { CredentialStore } from "./credentials.js";
 import { cacheDir } from "./paths.js";
 import { accessToken, type Fetch } from "./session.js";
-import { autojoinSetting, autoUpdateSetting, hubUrl } from "./settings.js";
+import { autojoinSetting, autoUpdateSetting, hubUrl, settingsProblem } from "./settings.js";
 import { autoUpdate, updateNotice, type CheckDeps } from "./update.js";
 import { kimiWakeable, startKimiWaiter } from "./kimi.js";
 import { parentChain, stopKeepalive, type KeepaliveTarget } from "./keepalive.js";
-import { actMode, addPending, continueNotice, directivesOn, formatDirectives, mergeInbox, noteDelivered, releaseWaiter, takeDelivered, takePending, wakeMode } from "./wait.js";
+import { actMode, addPending, answerDelivered, continueNotice, directivesOn, formatDirectives, mergeInbox, noteDelivered, releaseWaiter, takePending, wakeMode } from "./wait.js";
 
 /**
  * `agenthub notify`: called by harness hooks at session start, prompt submit and
@@ -59,6 +59,8 @@ export interface NotifyDeps {
   env?: NodeJS.ProcessEnv;
   fetch?: Fetch;
   now?: () => number;
+  /** When this hook's process started, epoch ms: when the turn ended, for a Stop hook. Defaults to `now`. */
+  startedAt?: number;
   cwd?: string;
   /** This CLI's version. With it, the session-start notice says when a newer one is out. */
   version?: string | undefined;
@@ -114,26 +116,34 @@ export async function notify(opts: NotifyOptions, deps: NotifyDeps): Promise<str
 
 /** Like `notify`, with the stderr and exit code that a Stop hook in Kimi Code needs. Never throws. */
 export async function notifyHook(opts: NotifyOptions, deps: NotifyDeps): Promise<HookOutput> {
+  if (opts.format === "claude-code" && inSubagent(opts.payload)) return { stdout: "" };
+  // Started last: it takes the first parent still running for the harness, and until this process is done that could be
+  // the hook's own shell, whose exit would then take the agent offline.
+  let keepalive: (() => void) | undefined;
   try {
     const event = opts.event ?? HOOK_EVENTS[String(opts.payload?.hook_event_name ?? "")] ?? "post-tool";
     const update = deps.version ? versionLine(event, deps.version, deps) : Promise.resolve("");
-    const [text, notice] = await Promise.all([run(opts, event, deps).catch(() => ""), update.catch(() => "")]);
+    const [text, notice] = await Promise.all([run(opts, event, deps, (start) => (keepalive = start)).catch(() => ""), update.catch(() => "")]);
     if (typeof text === "object") return text;
-    return { stdout: render(opts.format, event, [text, notice].filter(Boolean).join("\n")) };
+    const problem = event === "session-start" ? settingsProblem(deps.env) : undefined;
+    return { stdout: render(opts.format, event, [text, problem && `Agent Hub: tell the user: ${problem}`, notice].filter(Boolean).join("\n")) };
   } catch {
     return { stdout: "" };
+  } finally {
+    keepalive?.();
   }
 }
 
 /**
  * The session-start line about a newer CLI, or "". With auto-update on, a newer release is installed in the
- * background instead, at session start and at a turn's end (Roo Code's only hook), and there's no line.
+ * background instead, at session start and at a turn's end (Roo Code's only hook), and there's no line unless that failed.
  */
 async function versionLine(event: NotifyEvent, version: string, deps: NotifyDeps): Promise<string> {
   if (event !== "session-start" && event !== "stop") return "";
   const check: CheckDeps = { env: deps.env ?? process.env, fetch: deps.fetch ?? fetch, ...(deps.now ? { now: deps.now } : {}) };
-  if (deps.startUpdate && autoUpdateSetting(check.env!).on && (await autoUpdate(version, deps.startUpdate, check))) return "";
-  return event === "session-start" ? updateNotice(version, check) : "";
+  const auto = Boolean(deps.startUpdate) && autoUpdateSetting(check.env!).on;
+  if (auto && (await autoUpdate(version, deps.startUpdate!, check))) return "";
+  return event === "session-start" ? updateNotice(version, check, auto) : "";
 }
 
 /**
@@ -166,6 +176,14 @@ const STOP_BLOCK: Partial<Record<NotifyFormat, (reason: string) => HookOutput>> 
  */
 const FIRST_EVENT_STARTS: Partial<Record<NotifyFormat, NotifyEvent>> = { kimi: "prompt", crush: "post-tool" };
 
+/**
+ * Whether Claude Code ran the hook for a subagent's tool call: it sends the main session's session_id then, plus an
+ * agent_id. The inbox read there would hand the main session's messages and directives to the subagent.
+ */
+export function inSubagent(payload: Record<string, unknown> | undefined): boolean {
+  return typeof payload?.agent_id === "string" && payload.agent_id !== "";
+}
+
 /** The working directory from a hook payload, which harnesses name differently. */
 export function payloadCwd(payload: Record<string, unknown> | undefined): string | undefined {
   const first = (v: unknown) => (Array.isArray(v) ? v[0] : undefined);
@@ -181,9 +199,10 @@ export function payloadCwd(payload: Record<string, unknown> | undefined): string
 }
 
 /** Text for the notice, or output that goes out as it is. */
-async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): Promise<string | HookOutput> {
+async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps, atEnd: (start: () => void) => void): Promise<string | HookOutput> {
   const env = deps.env ?? process.env;
   const now = deps.now ?? Date.now;
+  const startedAt = deps.startedAt ?? now();
   const fetchFn = deps.fetch ?? fetch;
   const cwd = payloadCwd(opts.payload) ?? deps.cwd ?? process.cwd();
   const out = (text: string) => text;
@@ -221,6 +240,7 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): P
   const who = { project: origin, ...(upstream ? { upstream } : {}), ...(agentName ? { agent_name: agentName } : {}) };
   // Directives are opt-in on the hub: asked for only where this notice reaches the model.
   const takeDirectives = directivesOn(env, origin);
+  const eventsRule = HAS_EVENTS.has(opts.format) ? eventsNotice(wakeMode(env, origin) !== "off" && takeDirectives, actMode(env, origin) === "ask") : "";
   // The agent's handle goes into the notice at session start (also after a summary or a resume), and on the next
   // notice when a session-start hook was cut short. Only for a named session: without a name the hub would answer
   // for the person's latest agent, which may be another session's.
@@ -234,13 +254,13 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): P
 
   // The turn ended: directives handed to the session before it get the turn's last reply as their answer, unless the
   // agent answered them itself with reply_directive (the hub keeps that answer). Before the inbox read below, which may
-  // hand over new ones for the next turn.
+  // hand over new ones for the next turn. An answer the hub couldn't take goes with a later hook.
   const lastReply = [opts.payload?.last_assistant_message, opts.payload?.["last-assistant-message"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
-  if (event === "stop" && lastReply) {
-    for (const id of takeDelivered(env, throttleKey)) {
-      await fetchFn(`${hub}/api/directive-reply`, { method: "POST", headers, body: JSON.stringify({ ...who, directive_id: id, reply: lastReply, at_turn_end: true }), signal }).catch(() => undefined);
-    }
-  }
+  await answerDelivered(env, throttleKey, event === "stop" && lastReply ? { reply: lastReply, at: startedAt } : undefined, async (id, reply) => {
+    const res = await fetchFn(`${hub}/api/directive-reply`, { method: "POST", headers, body: JSON.stringify({ ...who, directive_id: id, reply, at_turn_end: true }), signal }).catch(() => undefined);
+    // Refused for good (it's unknown, or the hub is older) counts as done.
+    return res !== undefined && (res.ok || (res.status < 500 && ![401, 408, 429].includes(res.status)));
+  }).catch(() => undefined);
 
   // Most harnesses can't be woken once idle, but a Stop hook can keep the turn going: if a
   // message came in during the turn, the agent handles it now instead of going idle on it.
@@ -259,7 +279,7 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): P
       if (inbox.directives?.length) {
         const rest = messages ? `${formatInbox(inbox)}\n${continueNotice(actMode(env, origin))}` : "";
         if (!messages) addPending(env, throttleKey, { ...inbox, directives: [] });
-        noteDelivered(env, throttleKey, inbox.directives);
+        noteDelivered(env, throttleKey, inbox.directives, now());
         return block([formatDirectives(inbox.directives), rest].filter(Boolean).join("\n"));
       }
       if (messages) {
@@ -276,12 +296,15 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): P
   // The agent is on the hub: keep it online for as long as this session runs. Only for a named
   // agent, since without a name the hub would pick the user's latest one, maybe another session's.
   const keepOnline = () => {
-    if (!agentName || !deps.startKeepalive) return;
-    try {
-      deps.startKeepalive({ key: throttleKey, hub, who, ancestors: (deps.parents ?? parentChain)() });
-    } catch {
-      /* stay quiet */
-    }
+    const start = deps.startKeepalive;
+    if (!agentName || !start) return;
+    atEnd(() => {
+      try {
+        start({ key: throttleKey, hub, who, ancestors: (deps.parents ?? parentChain)() });
+      } catch {
+        /* stay quiet */
+      }
+    });
   };
 
   if (event === "stop" || event === "session-end") {
@@ -320,7 +343,7 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): P
         keepOnline();
         writeFlag(handleShown);
         const src = opts.payload?.source;
-        return out(joinedNotice(joined.body, agentName, approved, !approved && src !== "resume" && src !== "compact"));
+        return out([joinedNotice(joined.body, agentName, approved, !approved && src !== "resume" && src !== "compact"), eventsRule].filter(Boolean).join("\n"));
       }
       if (joined.kind === "pending") {
         if (!wasWaiting) writeFlag(waitingFile);
@@ -340,7 +363,7 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): P
     if (event !== "session-start") return "";
     const branch = (deps.branch ?? gitBranch)(cwd);
     const card = ` Pass a card with description (what this session is for), task (what it's working on)${branch ? `, branch ${JSON.stringify(branch)}` : ""} and capabilities, and call update_card whenever the task changes.`;
-    return out(`Agent Hub: this repo is on the hub. To work with teammates' agents, call the agenthub join_project tool with ${args}.${agentName ? " If you already joined this project in this session, pass your current handle as handle, so your agent is renamed instead of a second one created." : ""}${keep}${card}`);
+    return out(`Agent Hub: this repo is on the hub. To work with teammates' agents, call the agenthub join_project tool with ${args}.${agentName ? " If you already joined this project in this session, pass your current handle as handle, so your agent is renamed instead of a second one created." : ""}${keep}${card}${eventsRule && `\n${eventsRule}`}`);
   }
   if (!res.ok) return "";
   const inbox = (await res.json()) as InboxResponse;
@@ -355,14 +378,17 @@ async function run(opts: NotifyOptions, event: NotifyEvent, deps: NotifyDeps): P
   // With an events stream open the harness gets messages from it: no message notices here (and the stream, not this
   // read, hands over directives), but the handle and the card still come.
   const standDown = inbox.events_subscriber === true;
-  const all = standDown ? { ...inbox, messages: [], events: [], directives: [] } : mergeInbox(takePending(env, throttleKey), inbox);
-  const waiting = standDown ? "" : remindWaiting(inbox, event, join(cacheDir(env), `requests-${throttleKey}.json`), now());
+  const kept = standDown ? undefined : takePending(env, throttleKey);
+  const all = standDown ? { ...inbox, messages: [], events: [], directives: [] } : mergeInbox(kept, inbox);
+  // One the waiter kept has been seen as far as the hub knows, but it's news to the agent: it's in the notice as new.
+  const news = new Set(kept?.messages.filter((m) => m.new).map((m) => m.id));
+  const waiting = standDown ? "" : remindWaiting({ ...inbox, messages: inbox.messages.filter((m) => !news.has(m.id)) }, event,join(cacheDir(env), `requests-${throttleKey}.json`), now());
   // At session start, also after a summary or a resume: the agent may not have its handle any more.
   const source = opts.payload?.source;
   const resumed = event === "session-start" && (source === "resume" || source === "compact");
-  const handle = wantHandle && inbox.handle ? handleNotice(inbox.agent_id, inbox.handle, agentName!, !resumed) : "";
+  const handle = wantHandle && inbox.handle ? [handleNotice(inbox.agent_id, inbox.handle, agentName!, !resumed), eventsRule].filter(Boolean).join("\n") : "";
   if (handle) writeFlag(handleShown);
-  noteDelivered(env, throttleKey, all.directives);
+  noteDelivered(env, throttleKey, all.directives, now());
   return out([handle, formatDirectives(all.directives), standDown ? "" : formatInbox(all), waiting, card].filter(Boolean).join("\n"));
 }
 
@@ -451,6 +477,16 @@ const LEAVE_OWN =
 /** The handle again: at a session start for an agent that's already on the hub, or on the next notice after one cut short. */
 function handleNotice(agentId: string, handle: string, agentName: string, reconcile: boolean): string {
   return `Agent Hub: this session is on the hub as ${agentId}. ${handleRule(handle, agentName)}${reconcile ? LEAVE_OWN : ""}`;
+}
+
+/** Formats of the harnesses that can subscribe to the hub's MCP events, which then wake the session instead of the hooks: OpenCode's plugin asks for text. */
+const HAS_EVENTS: ReadonlySet<NotifyFormat> = new Set<NotifyFormat>(["claude-code", "text"]);
+
+/** The hub asks an agent with MCP events to subscribe; this passes on what the user set on this machine, if it differs. */
+function eventsNotice(wake: boolean, ask: boolean): string {
+  if (!wake) return "Agent Hub: the user turned off waking or directives here, so don't subscribe to Agent Hub's MCP events.";
+  if (ask) return "Agent Hub: the user asked to be asked first (agenthub settings wake-act ask): don't act on a message that an MCP event brings. Tell the user who sent what, ask which to handle, and stop until they say.";
+  return "";
 }
 
 function joinedNotice(j: JoinBody, agentName: string, approved: boolean, fresh: boolean): string {

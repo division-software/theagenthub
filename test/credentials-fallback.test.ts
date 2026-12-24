@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -74,5 +75,49 @@ describe("a keychain that can't keep a token", () => {
     expect(store.get(hub)?.refreshToken).toBe("NEW-R");
     expect(new FileCredentialStore(dir).get(hub)?.refreshToken).toBe("NEW-R");
     expect(warnings).toHaveLength(1);
+  });
+});
+
+describe("the credentials file, shared by the CLI's sign-in and the launcher's", () => {
+  it("keeps every sign-in whole while two processes write and read it", async () => {
+    const files = new FileCredentialStore(dir);
+    for (const h of ["a", "b"]) files.set({ ...old, hub: h, refreshToken: "0" });
+    // Each process rewrites its own sign-in and must always find what it wrote last.
+    const script = `
+      const { FileCredentialStore } = await import(${JSON.stringify(new URL("../src/cli/credentials.ts", import.meta.url).href)});
+      const store = new FileCredentialStore(${JSON.stringify(dir)});
+      const hub = process.env.KEY;
+      let bad = 0;
+      for (let i = 1; i <= 300; i++) {
+        store.set({ hub, accessToken: "x", accessExpiresAt: 0, refreshToken: String(i) });
+        if (store.get(hub)?.refreshToken !== String(i)) bad++;
+      }
+      process.stdout.write(String(bad));`;
+    const run = (key: string) =>
+      new Promise<string>((resolve, reject) => {
+        let out = "";
+        const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { env: { ...process.env, KEY: key }, stdio: ["ignore", "pipe", "inherit"] });
+        child.stdout.on("data", (c) => (out += c));
+        child.on("error", reject);
+        child.on("close", () => resolve(out));
+      });
+    expect(await Promise.all([run("a"), run("b")])).toEqual(["0", "0"]);
+    // Nothing is left behind.
+    expect(readdirSync(dir)).toEqual(["credentials.json"]);
+  }, 30_000);
+
+  it("takes over a lock a crashed process left, and follows a symlinked file", () => {
+    const real = join(dir, "real.json");
+    writeFileSync(real, "{}");
+    symlinkSync(real, join(dir, "credentials.json"));
+    const lock = join(dir, "credentials.lock");
+    writeFileSync(lock, "");
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(lock, past, past);
+    new FileCredentialStore(dir).set(next);
+    expect(existsSync(lock)).toBe(false);
+    expect(lstatSync(join(dir, "credentials.json")).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(real, "utf8"))[hub].refreshToken).toBe("NEW-R");
+    expect(statSync(real).mode & 0o777).toBe(0o600);
   });
 });

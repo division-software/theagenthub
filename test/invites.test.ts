@@ -10,6 +10,13 @@ async function invited(invites: string[], hostNames: string[] | undefined) {
   return isInvited(store, "github:1", "github", user, hostNames === undefined ? undefined : async () => hostNames);
 }
 
+/** The same, with invites stored before they kept the exact username. */
+async function invitedBefore(invites: string[], hostNames: string[]) {
+  const store = new MemoryStore();
+  for (const i of invites) store.addOldInvite("github:1", i);
+  return isInvited(store, "github:1", "github", user, async () => hostNames);
+}
+
 describe("invites", () => {
   it("match the person's username on the code host, ignoring case", async () => {
     expect(await invited(["alice"], ["Alice"])).toBe(true);
@@ -18,13 +25,22 @@ describe("invites", () => {
     expect(await invited(["alice"], [])).toBe(false);
   });
 
-  it("match a username with characters a login can't have through its sanitized form, as the invite was stored", async () => {
-    expect(await invited(["a-b"], ["a.b"])).toBe(true);
+  it("match only that exact username, so a look-alike doesn't get in", async () => {
+    expect(await invited(["jane-doe"], ["jane_doe"])).toBe(false);
+    expect(await invited(["jane-doe"], ["jane.doe"])).toBe(false);
+    expect(await invited(["jane.doe"], ["Jane.Doe"])).toBe(true);
+    expect(await invited(["jane_doe"], ["jane_doe"])).toBe(true);
+  });
+
+  it("from before exact matching still match a username through its old spelling", async () => {
+    expect(await invitedBefore(["a-b"], ["a.b"])).toBe(true);
+    expect(await invitedBefore(["a-b"], ["a-b"])).toBe(true);
+    expect(await invitedBefore(["ab"], ["a.b"])).toBe(false);
   });
 
   it("don't let a name made only of other characters become the login `user`", async () => {
-    expect(await invited(["user"], ["___"])).toBe(false);
-    expect(await invited(["user"], ["."])).toBe(false);
+    expect(await invitedBefore(["user"], ["___"])).toBe(false);
+    expect(await invitedBefore(["user"], ["."])).toBe(false);
   });
 
   it("an empty username (dev mode) never matches the invite `user`; the hub login is used instead", async () => {
@@ -32,10 +48,5 @@ describe("invites", () => {
     expect(await invited(["bob"], [""])).toBe(true);
     expect(await invited(["bob"], ["", " "])).toBe(true);
     expect(await invited(["bob"], undefined)).toBe(true);
-  });
-
-  it("an exact login match wins over sanitizing, so a.b doesn't need to match a-b when the invite is a.b-like", async () => {
-    expect(await invited(["a-b"], ["a-b"])).toBe(true);
-    expect(await invited(["ab"], ["a.b"])).toBe(false);
   });
 });
